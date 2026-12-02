@@ -42,6 +42,10 @@ export default {
         response = await check(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/release")
         response = await releaseSession(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/assistant/log")
+        response = await assistantLog(request, env);
+      else if (request.method === "GET" && url.pathname === "/v1/admin/assistant")
+        response = await adminAssistant(request, env);
       else if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
         return adminPage(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/admin/login")
@@ -167,6 +171,62 @@ async function releaseSession(request, env) {
   await env.DB.prepare(`UPDATE license_sessions SET released_at=? WHERE session_hash=? AND activation_id IN
     (SELECT id FROM activations WHERE token_hash=? AND device_hash=?)`).bind(isoNow(),sessionHash,tokenHash,deviceHash).run();
   return json({ok:true});
+}
+
+// 조수 기록 (2026-12-02 사장님 지시): 미라클 조수가 AI에게 물은 문장과 결과를 고객 PC에서 받아 모은다.
+// 활성화된 PC만 보낼 수 있다. 사용권(세션)을 새로 잡거나 확인하지 않으므로 라이선스 동작에는 영향이 없다.
+// 한 번에 20줄, PC 하나가 하루에 1,000줄까지만 받는다. 같은 줄은 한 번만 남긴다.
+const ASSISTANT_BATCH = 20;
+const ASSISTANT_DAILY_LIMIT = 1000;
+async function assistantLog(request, env) {
+  const body = await readJson(request);
+  const tokenHash = await sha256(requiredString(body.activationToken, "activationToken", 256));
+  const deviceHash = await sha256(requiredString(body.deviceId, "deviceId", 256));
+  const activation = await env.DB.prepare(`SELECT a.id, a.license_id, a.device_hash, a.revoked_at, l.expires_at, l.enabled
+      FROM activations a JOIN licenses l ON l.id = a.license_id WHERE a.token_hash = ?`).bind(tokenHash).first();
+  if (!activation || activation.revoked_at || activation.device_hash !== deviceHash || !activation.enabled || isExpired(activation.expires_at))
+    return error(403, "activation_unavailable", "활성화가 유효하지 않습니다.");
+  if (!Array.isArray(body.entries) || !body.entries.length || body.entries.length > ASSISTANT_BATCH)
+    throw new HttpError(400, "invalid_entries", "entries 값이 올바르지 않습니다.");
+
+  const now = isoNow();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM assistant_log WHERE activation_id = ? AND received_at > ?")
+    .bind(activation.id, new Date(Date.now() - 86_400_000).toISOString()).first();
+  let room = ASSISTANT_DAILY_LIMIT - Number(recent?.n ?? 0);
+  // 넘친 줄은 받지 않되 받았다고 답한다(프로그램이 같은 줄을 끝없이 다시 보내지 않게).
+  if (room <= 0) return json({ ok: true, accepted: 0, limited: true });
+
+  let accepted = 0;
+  for (const entry of body.entries) {
+    if (room <= 0) break;
+    // 형식이 어긋난 줄은 건너뛴다. 한 줄 때문에 나머지를 버리지 않는다.
+    if (!entry || typeof entry !== "object") continue;
+    const lineId = typeof entry.id === "string" ? entry.id.trim() : "";
+    const sentence = typeof entry.sentence === "string" ? entry.sentence.trim() : "";
+    if (!lineId || lineId.length > 128 || !sentence || sentence.length > 200) continue;
+    const result = typeof entry.result === "string" ? entry.result.trim().slice(0, 300) : "";
+    const requestJson = entry.request && typeof entry.request === "object" ? JSON.stringify(entry.request) : "{}";
+    const saidAt = typeof entry.time === "string" ? entry.time.trim().slice(0, 40) : "";
+    const saved = await env.DB.prepare(`INSERT OR IGNORE INTO assistant_log
+        (id, license_id, activation_id, sentence, result, request_json, understood, executed, said_at, received_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(await sha256(activation.id + ":" + lineId), activation.license_id, activation.id, sentence, result,
+        requestJson.length <= 600 ? requestJson : "{}", entry.understood === true ? 1 : 0, entry.executed === true ? 1 : 0, saidAt, now).run();
+    if (saved.meta.changes) { accepted++; room--; }
+  }
+  return json({ ok: true, accepted });
+}
+
+// 관리 화면의 '조수 기록': 같은 문장·같은 결과를 묶어 많이 나온 순서로 보여 준다.
+async function adminAssistant(request, env) {
+  await requireAdmin(request, env);
+  const total = await env.DB.prepare("SELECT COUNT(*) AS n, COUNT(DISTINCT license_id) AS customers FROM assistant_log").first();
+  const rows = await env.DB.prepare(`SELECT g.sentence, g.result, g.understood, MAX(g.request_json) AS request_json,
+      COUNT(*) AS count, SUM(g.executed) AS executed, COUNT(DISTINCT g.license_id) AS customers,
+      GROUP_CONCAT(DISTINCT COALESCE(l.customer_name, '삭제된 라이선스')) AS customer_names, MAX(g.received_at) AS last_at
+      FROM assistant_log g LEFT JOIN licenses l ON l.id = g.license_id
+      GROUP BY g.sentence, g.result, g.understood ORDER BY count DESC, last_at DESC LIMIT 1000`).all();
+  return json({ total: Number(total?.n ?? 0), customers: Number(total?.customers ?? 0), phrases: rows.results });
 }
 
 async function listSessions(request, env, licenseId) {

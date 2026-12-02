@@ -96,6 +96,17 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 관리 화면을 고칠 때: `admin-page.source.txt`를 고치고 `node build-admin-page.mjs`를 실행합니다(`src/admin-page.js`가 다시 만들어집니다).
 - 테스트: Node.js 24에서 각 *.test.mjs 실행. admin-login.test.mjs는 2단계 인증·잠금·접속지 제한·기록을 봅니다(텔레그램은 가짜). device-limit.test.mjs는 메모리 SQLite와 실제 Worker 라우트를 사용하며 운영 고객 데이터에 접근하지 않습니다.
 
+## 조수 기록 모으기 (2026-12-02)
+
+미라클의 검색창 조수가 AI에게 물은 문장과 읽은 결과를 고객 PC에서 받아 모읍니다. 자주 나오는 말을 프로그램의 자체 해석기로 옮겨 AI 없이 알아듣게 하려는 것입니다.
+
+- 받는 주소: `POST /v1/assistant/log` — `activationToken`, `deviceId`, `entries`(한 번에 20줄까지). 활성화된 PC만 보낼 수 있고, 사용권(세션)은 잡지도 확인하지도 않습니다.
+- 받는 내용: 작업자가 검색창에 적은 문장, 조수가 읽은 뜻, 설정값, 알아들었는지·실행했는지, 고객 PC의 시각. 도면·오더·고객 자료는 받지 않습니다.
+- 한도: PC 하나가 하루 1,000줄. 넘친 줄은 받지 않고 `limited: true`로 답합니다. 같은 줄은 한 번만 남습니다.
+- 보기: 관리 화면의 **조수 기록**(`GET /v1/admin/assistant`, 관리자 인증 필요). 같은 문장·같은 결과를 묶어 많이 나온 순서로 보여 주고, 표를 복사해 엑셀에 붙일 수 있습니다.
+- 표: `assistant_log` (`migrations/0006-assistant-log.sql`). 라이선스를 삭제해도 모은 문장은 남고 고객사 이름만 '삭제된 라이선스'로 보입니다.
+- 테스트: `node assistant-log.test.mjs`.
+
 ## 보안 원칙
 
 - `ADMIN_API_KEY`, 고객 키, D1 덤프를 Git에 커밋하지 않습니다.

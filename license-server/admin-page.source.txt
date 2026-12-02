@@ -20,6 +20,7 @@
     #result{white-space:pre-wrap;background:var(--accent-soft);border-radius:9px;padding:13px 15px;margin-top:14px;font-size:14px}
     .license{display:flex;gap:12px;justify-content:space-between;align-items:center;border-top:1px solid var(--gray-200);padding:15px 0}.badge{font-size:12px;background:#e6f4ea;color:#166534;border-radius:99px;padding:4px 8px}
     #gate{max-width:520px;margin:48px auto}
+    table.data{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}table.data th,table.data td{border:1px solid var(--gray-200);padding:7px 9px;text-align:left;vertical-align:top}table.data th{background:var(--gray-100);white-space:nowrap}table.data td.num{text-align:right;white-space:nowrap}.scroll{max-height:520px;overflow:auto}
     @media(max-width:640px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}.license{align-items:flex-start;flex-direction:column}.topbar{padding:12px 16px}}
   </style>
 </head>
@@ -64,6 +65,7 @@
     <div class="wide"><button id="create">새 라이선스 발급</button> <span class="note">발급한 라이선스 번호는 아래 목록에서 다시 확인할 수 있습니다.</span></div>
   </div></section>
   <section class="card"><h2>라이선스 목록</h2><button class="alt" id="refresh">라이선스 목록 새로고침</button><div id="result" class="hidden"></div><div id="list"></div></section>
+  <section class="card"><h2>조수 기록</h2><button class="alt" id="loadAssistant">기록 보기</button> <button class="alt hidden" id="copyAssistant" type="button">표 복사(엑셀에 붙여넣기)</button><p class="note">고객 PC의 미라클 조수가 AI에게 물은 문장과 읽은 결과입니다. 같은 문장은 묶어 많이 나온 순서로 보여 줍니다. 자주 나오는 말을 프로그램의 자체 해석기에 옮기면 AI 없이 알아듣습니다.</p><p class="note" id="assistantSummary"></p><div id="assistant" class="scroll"></div></section>
   <section class="card"><h2>접속·변경 기록</h2><button class="alt" id="loadLog">기록 보기</button><p class="note">누가 언제 어디서 접속했고, 어떤 라이선스를 내주거나 끊었는지 남습니다.</p><div id="log"></div></section>
   </div>
 </main><script>
@@ -118,7 +120,7 @@ const IDLE_LIMIT=10*60*1000;let idleTimer,pendingKey='',challengeId='';
 function showGate(step){$('gateForm').classList.toggle('hidden',step!=='password');$('codeForm').classList.toggle('hidden',step!=='code')}
 function lock(message){clearTimeout(idleTimer);clearTimeout(lookupTimer);requestVersion++;const session=adminSession,current=key();adminSession='';pendingKey='';challengeId='';
   if(session&&current)fetch('/v1/admin/logout',{method:'POST',headers:{'content-type':'application/json','x-admin-key':current,'x-admin-session':session},body:'{}'}).catch(()=>{});
-  $('adminKey').value='';$('gatePassword').value='';$('gateCode').value='';list.textContent='';$('log').textContent='';out.textContent='';out.classList.add('hidden');resetKeyPanel();$('admin').classList.add('hidden');$('gate').classList.remove('hidden');showGate('password');$('gateStatus').textContent=message||'';$('codeStatus').textContent='';$('gatePassword').focus()}
+  $('adminKey').value='';$('gatePassword').value='';$('gateCode').value='';list.textContent='';$('log').textContent='';$('assistant').textContent='';$('assistantSummary').textContent='';$('copyAssistant').classList.add('hidden');assistantRows=[];out.textContent='';out.classList.add('hidden');resetKeyPanel();$('admin').classList.add('hidden');$('gate').classList.remove('hidden');showGate('password');$('gateStatus').textContent=message||'';$('codeStatus').textContent='';$('gatePassword').focus()}
 function touch(){if($('admin').classList.contains('hidden'))return;clearTimeout(idleTimer);idleTimer=setTimeout(()=>lock('10분 동안 사용하지 않아 잠겼습니다. 다시 접속하세요.'),IDLE_LIMIT)}
 for(const name of ['click','keydown','pointermove','scroll'])addEventListener(name,touch,{passive:true});
 async function post(path,keyValue,body){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-admin-key':keyValue},body:JSON.stringify(body||{})});const data=await response.json().catch(()=>({message:'서버 응답을 읽을 수 없습니다.'}));if(!response.ok)throw Error(data.message||'요청에 실패했습니다.');return data}
@@ -150,6 +152,14 @@ const LOG_NAMES={login:'접속',password_failed:'비밀번호 틀림',code_faile
 function logName(action){return LOG_NAMES[action]||action}
 $('loadLog').onclick=async()=>{try{$('loadLog').disabled=true;const data=await call('/v1/admin/log');const rows=[...data.access.map(x=>({at:x.created_at,text:logName(x.action)+(x.detail?' · '+x.detail:''),where:x.ip})),...data.changes.map(x=>({at:x.created_at,text:logName(x.action)+' · '+(x.customer_name||'삭제된 라이선스')+(x.detail&&x.detail!==x.customer_name?' · '+x.detail:''),where:''}))].sort((a,b)=>a.at<b.at?1:-1).slice(0,150);
   $('log').innerHTML=rows.map(x=>'<p class="note">'+escape(new Date(x.at).toLocaleString('ko-KR'))+' · '+escape(x.text)+(x.where?' · '+escape(x.where):'')+'</p>').join('')||'<p class="note">기록이 없습니다.</p>'}catch(e){show(e.message)}finally{$('loadLog').disabled=false}};
+// ── 조수 기록: 고객 PC에서 모은 문장을 표로 본다. 복사하면 탭으로 나눈 글이라 엑셀에 그대로 붙는다. ──
+let assistantRows=[];
+$('loadAssistant').onclick=async()=>{try{$('loadAssistant').disabled=true;const data=await call('/v1/admin/assistant');assistantRows=data.phrases;
+  $('assistantSummary').textContent='모은 문장 '+data.total.toLocaleString('ko-KR')+'줄 · 보낸 고객사 '+data.customers.toLocaleString('ko-KR')+'곳'+(data.phrases.length>=1000?' · 많이 나온 1,000가지만 보여 줍니다':'');
+  $('assistant').innerHTML=data.phrases.length?'<table class="data"><thead><tr><th>횟수</th><th>문장</th><th>조수가 읽은 뜻</th><th>알아들음</th><th>실행</th><th>고객사</th><th>마지막</th></tr></thead><tbody>'+data.phrases.map(x=>'<tr><td class="num">'+x.count+'</td><td>'+escape(x.sentence)+'</td><td>'+escape(x.result)+'</td><td>'+(x.understood?'예':'아니오')+'</td><td class="num">'+x.executed+'</td><td>'+escape(x.customer_names)+'</td><td>'+escape(new Date(x.last_at).toLocaleDateString('ko-KR'))+'</td></tr>').join('')+'</tbody></table>':'<p class="note">아직 모은 기록이 없습니다.</p>';
+  $('copyAssistant').classList.toggle('hidden',!data.phrases.length)}catch(e){show(e.message)}finally{$('loadAssistant').disabled=false}};
+$('copyAssistant').onclick=async()=>{const clean=v=>String(v??'').replace(/[\t\r\n]+/g,' ');const text=['횟수\t문장\t조수가 읽은 뜻\t알아들음\t실행\t고객사\t마지막\t설정값',...assistantRows.map(x=>[x.count,x.sentence,x.result,x.understood?'예':'아니오',x.executed,x.customer_names,x.last_at,x.request_json].map(clean).join('\t'))].join('\n');
+  try{await navigator.clipboard.writeText(text);show('조수 기록 '+assistantRows.length+'줄을 복사했습니다. 엑셀에 붙여 넣으세요.')}catch{show('복사하지 못했습니다. 브라우저에서 복사를 허용해 주세요.')}};
 $('create').onclick=async()=>{try{$('create').disabled=true;const expires=$('expiresAt').value;const body={customerName:$('customerName').value.trim(),maxDevices:Number($('maxDevices').value),expiresAt:expires?new Date(expires+'T23:59:59+09:00').toISOString():null,features:['smart-pack']};const data=await call(API,{method:'POST',body:JSON.stringify(body)});show(`발급 완료 · ${data.customerName} · 라이선스 번호: ${data.licenseKey}`);await refresh()}catch(e){show(e.message)}finally{$('create').disabled=false}};
 list.onclick=async e=>{
 const usage=e.target.closest('button[data-sessions]');if(usage){try{const data=await call(API+'/'+usage.dataset.sessions+'/sessions');let box=usage.parentElement.querySelector('.sessions');if(!box){box=document.createElement('div');box.className='sessions';usage.parentElement.appendChild(box)}box.innerHTML=data.sessions.map(x=>'<p>'+escape(x.device_label)+' <button class="danger" data-release-device="'+x.activation_id+'" data-license="'+usage.dataset.sessions+'">사용 해제</button></p>').join('')||'<p>사용 중인 PC가 없습니다.</p>'}catch(err){show(err.message)}return}
