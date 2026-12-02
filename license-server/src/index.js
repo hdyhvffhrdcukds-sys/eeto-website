@@ -1,12 +1,26 @@
 /*
  * EETO MIRACLE license service.
- * Secrets are added with `wrangler secret put`: ADMIN_API_KEY.
+ * Secrets are added with `wrangler secret put`: ADMIN_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
  * Never add administrator secrets or real customer keys to Git.
+ *
+ * 관리자(2026-12-02 사장님 지시: 홈페이지와 따로 관리, 텔레그램 번호로 2단계 인증)
+ *  - 관리자 화면은 이 서버가 /admin 에서 직접 내준다. 홈페이지에는 화면도 링크도 두지 않는다.
+ *  - 텔레그램 비밀값 두 개가 들어 있으면: 비밀번호가 맞은 뒤 텔레그램으로 보낸 6자리 번호까지 맞아야 접속표를 주고,
+ *    관리자 요청은 비밀번호(x-admin-key)와 접속표(x-admin-session)가 모두 있어야 받는다.
+ *    한 번이라도 번호로 로그인하면, 나중에 비밀값이 빠져도 비밀번호만으로는 열리지 않는다.
+ *  - 비밀번호나 번호를 여러 번 틀리면 그 접속지를 잠근다. 접속과 변경은 admin_access_log에 접속지와 함께 남긴다.
+ *  - ADMIN_ALLOWED_IPS(쉼표로 구분)를 넣으면 그 접속지에서만 관리자 화면과 요청을 받는다.
  */
+import ADMIN_PAGE from "./admin-page.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const LICENSE_KEY_PREFIX = "MIR";
 const MAX_BODY_BYTES = 16_384;
+const ADMIN_SESSION_IDLE_MS = 15 * 60_000;      // 화면은 10분에 잠근다. 서버는 조금 더 길게 본다.
+const ADMIN_SESSION_MAX_MS = 8 * 3_600_000;
+const ADMIN_CODE_TTL_MS = 5 * 60_000;
+const ADMIN_CODE_MAX_TRIES = 5;
+const ADMIN_FREE_FAILURES = 5;                   // 이 횟수부터 잠근다(1분, 2분, 4분 … 최대 1시간).
 function requireSession(body) {
   if (body.protocolVersion !== 2) throw new HttpError(426, "client_update_required", "동시 사용 인증을 지원하는 최신 미라클로 업데이트해 주세요.");
   return requiredString(body.sessionId, "sessionId", 128);
@@ -28,6 +42,16 @@ export default {
         response = await check(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/release")
         response = await releaseSession(request, env);
+      else if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
+        return adminPage(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/admin/login")
+        response = await adminLogin(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/admin/login/verify")
+        response = await adminVerify(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/admin/logout")
+        response = await adminLogout(request, env);
+      else if (request.method === "GET" && url.pathname === "/v1/admin/log")
+        response = await adminLog(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/admin/key")
         response = await changeAdminKey(request, env);
       else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/permanent$/.test(url.pathname))
@@ -280,15 +304,169 @@ function leaseResponse(license, activationToken, now, env) {
   };
 }
 
+// 관리자 요청: 허용된 접속지 → 잠금 여부 → 비밀번호 → (2단계 인증이 켜져 있으면) 접속표.
 async function requireAdmin(request, env) {
-  const key = request.headers.get("x-admin-key");
+  const ip = clientIp(request);
+  requireAllowedIp(env, ip);
+  const auth = await verifyAdminKey(request.headers.get("x-admin-key"), env, ip);
+  if (await secondFactorRequired(env)) await requireAdminSession(request, env);
+  if (request.method !== "GET") await accessLog(env, "request", `${request.method} ${new URL(request.url).pathname}`, ip);
+  return auth;
+}
+async function verifyAdminKey(key, env, ip) {
+  await assertNotBlocked(env, ip);
   if (!env.ADMIN_API_KEY || !key || key.length > 256) throw new HttpError(401, "admin_unauthorized", "관리자 인증이 필요합니다.");
   // Changing the Cloudflare secret remains an out-of-band recovery mechanism.
   const bootstrap = await sha256(env.ADMIN_API_KEY);
   const saved = await env.DB.prepare("SELECT key_hash FROM admin_credentials WHERE id = 1 AND bootstrap_hash = ?").bind(bootstrap).first();
   const expected = saved?.key_hash ?? bootstrap;
-  if (!timingSafeEqual(await sha256(key), expected)) throw new HttpError(401, "admin_unauthorized", "관리자 인증이 필요합니다.");
+  if (!timingSafeEqual(await sha256(key), expected)) {
+    await recordFailure(env, ip, "password_failed");
+    throw new HttpError(401, "admin_unauthorized", "관리자 인증이 필요합니다.");
+  }
   return { bootstrap, expected };
+}
+function clientIp(request) { return request.headers.get("cf-connecting-ip") || "unknown"; }
+function requireAllowedIp(env, ip) {
+  const allowed = String(env.ADMIN_ALLOWED_IPS ?? "").split(",").map(x => x.trim()).filter(Boolean);
+  if (allowed.length && !allowed.includes(ip)) throw new HttpError(403, "admin_ip_denied", "허용되지 않은 곳에서의 관리자 접속입니다.");
+}
+function secondFactorConfigured(env) { return Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID); }
+async function secondFactorRequired(env) {
+  if (secondFactorConfigured(env)) return true;
+  const row = await env.DB.prepare("SELECT value FROM admin_settings WHERE key = ?").bind("second_factor_enforced").first();
+  return row?.value === "1";
+}
+async function assertNotBlocked(env, ip) {
+  const row = await env.DB.prepare("SELECT blocked_until FROM admin_login_attempts WHERE ip = ?").bind(ip).first();
+  const until = row?.blocked_until ? new Date(row.blocked_until).getTime() : 0;
+  if (until > Date.now())
+    throw new HttpError(429, "admin_blocked", `여러 번 틀려 잠겼습니다. ${Math.ceil((until - Date.now()) / 1000)}초 뒤에 다시 시도하세요.`);
+}
+async function recordFailure(env, ip, action) {
+  const now = Date.now();
+  const row = await env.DB.prepare("SELECT failures, updated_at FROM admin_login_attempts WHERE ip = ?").bind(ip).first();
+  // 한 시간 넘게 지난 실패는 이어서 세지 않는다.
+  const earlier = row && now - new Date(row.updated_at).getTime() < 3_600_000 ? Number(row.failures) || 0 : 0;
+  const failures = earlier + 1;
+  const blockSeconds = failures < ADMIN_FREE_FAILURES ? 0 : Math.min(3600, 60 * 2 ** (failures - ADMIN_FREE_FAILURES));
+  await env.DB.prepare(`INSERT INTO admin_login_attempts(ip, failures, blocked_until, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(ip) DO UPDATE SET failures=excluded.failures, blocked_until=excluded.blocked_until, updated_at=excluded.updated_at`)
+    .bind(ip, failures, blockSeconds ? new Date(now + blockSeconds * 1000).toISOString() : null, new Date(now).toISOString()).run();
+  await accessLog(env, action, `${failures}번째 실패${blockSeconds ? ` · ${blockSeconds}초 잠금` : ""}`, ip);
+}
+async function clearFailures(env, ip) { await env.DB.prepare("DELETE FROM admin_login_attempts WHERE ip = ?").bind(ip).run(); }
+async function accessLog(env, action, detail, ip) {
+  await env.DB.prepare("INSERT INTO admin_access_log (id, action, detail, ip, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), action, detail, ip, isoNow()).run();
+}
+async function requireAdminSession(request, env) {
+  const token = request.headers.get("x-admin-session");
+  if (!token || token.length > 256) throw new HttpError(401, "admin_session_required", "텔레그램 로그인 번호로 다시 접속하세요.");
+  const hash = await sha256(token);
+  const now = Date.now();
+  const row = await env.DB.prepare("SELECT last_seen_at, expires_at, revoked_at FROM admin_sessions WHERE token_hash = ?").bind(hash).first();
+  if (!row || row.revoked_at || new Date(row.expires_at).getTime() <= now || now - new Date(row.last_seen_at).getTime() > ADMIN_SESSION_IDLE_MS)
+    throw new HttpError(401, "admin_session_expired", "접속 시간이 끝났습니다. 다시 접속하세요.");
+  await env.DB.prepare("UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?").bind(new Date(now).toISOString(), hash).run();
+}
+// 1단계: 비밀번호. 2단계 인증이 켜져 있으면 텔레그램으로 번호를 보내고, 아니면(아직 설정 전) 비밀번호만으로 연다.
+async function adminLogin(request, env) {
+  const ip = clientIp(request);
+  requireAllowedIp(env, ip);
+  await verifyAdminKey(request.headers.get("x-admin-key"), env, ip);
+  if (!(await secondFactorRequired(env))) {
+    await clearFailures(env, ip);
+    await accessLog(env, "login", "비밀번호만(텔레그램 번호 미설정)", ip);
+    return json({ ok: true, secondFactor: false });
+  }
+  if (!secondFactorConfigured(env))
+    throw new HttpError(503, "second_factor_unavailable", "텔레그램 설정이 없어 로그인 번호를 보낼 수 없습니다. 라이선스 서버의 TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID를 확인하세요.");
+  const now = Date.now();
+  // 지난 번호와 끝난 접속표, 1년 넘은 접속 기록은 지운다.
+  await env.DB.prepare("DELETE FROM admin_login_challenges WHERE expires_at < ?").bind(new Date(now - 3_600_000).toISOString()).run();
+  await env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at < ?").bind(new Date(now - 86_400_000).toISOString()).run();
+  await env.DB.prepare("DELETE FROM admin_access_log WHERE created_at < ?").bind(new Date(now - 366 * 86_400_000).toISOString()).run();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM admin_login_challenges WHERE created_at > ?").bind(new Date(now - 60_000).toISOString()).first();
+  if (Number(recent?.n ?? 0) >= 3) throw new HttpError(429, "too_many_codes", "로그인 번호를 너무 자주 요청했습니다. 1분 뒤에 다시 시도하세요.");
+  const id = crypto.randomUUID();
+  const code = randomCode();
+  await env.DB.prepare("INSERT INTO admin_login_challenges (id, code_hash, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, await sha256(id + ":" + code), ip, new Date(now).toISOString(), new Date(now + ADMIN_CODE_TTL_MS).toISOString()).run();
+  if (!(await sendTelegram(env, `MIRACLE 관리자 로그인 번호: ${code}\n5분 안에 입력하세요. 접속한 곳: ${ip}\n본인이 아니면 관리자 비밀번호를 바꾸세요.`))) {
+    await env.DB.prepare("DELETE FROM admin_login_challenges WHERE id = ?").bind(id).run();
+    throw new HttpError(502, "telegram_failed", "텔레그램으로 로그인 번호를 보내지 못했습니다. 잠시 뒤 다시 시도하세요.");
+  }
+  await accessLog(env, "login_code_sent", "", ip);
+  return json({ ok: true, secondFactor: true, challengeId: id, expiresInSeconds: ADMIN_CODE_TTL_MS / 1000 });
+}
+// 2단계: 텔레그램으로 받은 번호. 맞으면 접속표를 준다(저장은 해시만).
+async function adminVerify(request, env) {
+  const ip = clientIp(request);
+  requireAllowedIp(env, ip);
+  await verifyAdminKey(request.headers.get("x-admin-key"), env, ip);
+  const body = await readJson(request);
+  const id = requiredString(body.challengeId, "challengeId", 64);
+  const code = requiredString(String(body.code ?? ""), "code", 12).replace(/\s/g, "");
+  const row = await env.DB.prepare("SELECT code_hash, expires_at, attempts, used_at FROM admin_login_challenges WHERE id = ?").bind(id).first();
+  if (!row || row.used_at || new Date(row.expires_at).getTime() <= Date.now() || Number(row.attempts) >= ADMIN_CODE_MAX_TRIES)
+    throw new HttpError(401, "code_expired", "로그인 번호가 만료되었습니다. 비밀번호부터 다시 입력하세요.");
+  await env.DB.prepare("UPDATE admin_login_challenges SET attempts = attempts + 1 WHERE id = ?").bind(id).run();
+  if (!timingSafeEqual(await sha256(id + ":" + code), row.code_hash)) {
+    await recordFailure(env, ip, "code_failed");
+    throw new HttpError(401, "code_mismatch", "로그인 번호가 맞지 않습니다.");
+  }
+  const used = await env.DB.prepare("UPDATE admin_login_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL").bind(isoNow(), id).run();
+  if (!used.meta.changes) throw new HttpError(401, "code_expired", "로그인 번호가 만료되었습니다. 비밀번호부터 다시 입력하세요.");
+  const token = randomToken();
+  const now = Date.now();
+  const expiresAt = new Date(now + ADMIN_SESSION_MAX_MS).toISOString();
+  await env.DB.prepare("INSERT INTO admin_sessions (token_hash, ip, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256(token), ip, new Date(now).toISOString(), new Date(now).toISOString(), expiresAt).run();
+  // 한 번 번호로 로그인했으면, 뒤에 비밀값이 빠져도 비밀번호만으로는 열리지 않게 한다.
+  await env.DB.prepare("INSERT INTO admin_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind("second_factor_enforced", "1").run();
+  await clearFailures(env, ip);
+  await accessLog(env, "login", "텔레그램 번호 확인", ip);
+  return json({ ok: true, session: token, expiresAt });
+}
+async function adminLogout(request, env) {
+  const token = request.headers.get("x-admin-session");
+  if (token && token.length <= 256)
+    await env.DB.prepare("UPDATE admin_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL").bind(isoNow(), await sha256(token)).run();
+  return json({ ok: true });
+}
+async function adminLog(request, env) {
+  await requireAdmin(request, env);
+  const access = await env.DB.prepare("SELECT action, detail, ip, created_at FROM admin_access_log ORDER BY created_at DESC LIMIT 150").all();
+  const changes = await env.DB.prepare(`SELECT a.action, a.detail, a.created_at, l.customer_name FROM audit_log a
+      LEFT JOIN licenses l ON l.id = a.license_id ORDER BY a.created_at DESC LIMIT 150`).all();
+  return json({ access: access.results, changes: changes.results });
+}
+async function sendTelegram(env, text) {
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true })
+    });
+    return response.ok;
+  } catch { return false; }
+}
+function randomCode() {
+  const buffer = new Uint32Array(1);
+  let value;
+  do { crypto.getRandomValues(buffer); value = buffer[0]; } while (value >= 4_294_000_000); // 치우치지 않게
+  return String(value % 1_000_000).padStart(6, "0");
+}
+// 관리자 화면. 홈페이지가 아니라 이 서버에서만 내준다(다른 사이트에 끼워 넣을 수 없게, 저장·검색되지 않게).
+function adminPage(request, env) {
+  try { requireAllowedIp(env, clientIp(request)); }
+  catch { return new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }); }
+  return new Response(ADMIN_PAGE, { headers: {
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+    "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    "x-robots-tag": "noindex, nofollow",
+    "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+  } });
 }
 async function changeAdminKey(request, env) {
   const auth = await requireAdmin(request, env);

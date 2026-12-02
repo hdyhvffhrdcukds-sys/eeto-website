@@ -30,6 +30,8 @@ jobs:
           node permanent.test.mjs
           node revocation.test.mjs
           node device-limit.test.mjs
+          node admin-login.test.mjs
+          node build-admin-page.mjs --check
 
       - name: Create or update the license database tables
         uses: cloudflare/wrangler-action@v3

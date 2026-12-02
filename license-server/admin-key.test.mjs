@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import worker from './src/index.js';
 let row;
 const env={ADMIN_API_KEY:'bootstrap-test-key-123456789',DB:{prepare(sql){return {async all(){return {results:[]}},bind(...args){return {
-  async first(){return row?.bootstrap_hash===args[0]?row:null},
+  async first(){return /FROM admin_credentials/.test(sql)&&row?.bootstrap_hash===args[0]?row:null},
   async all(){return {results:[]}},
-  async run(){assert.match(sql,/INSERT INTO admin_credentials/);if(row&&row.bootstrap_hash===args[0]&&row.key_hash!==args[3])return {meta:{changes:0}};row={bootstrap_hash:args[0],key_hash:args[1]};return {meta:{changes:1}}}
+  async run(){if(!/admin_credentials/.test(sql))return {meta:{changes:1}};assert.match(sql,/INSERT INTO admin_credentials/);if(row&&row.bootstrap_hash===args[0]&&row.key_hash!==args[3])return {meta:{changes:0}};row={bootstrap_hash:args[0],key_hash:args[1]};return {meta:{changes:1}}}
 }}}}}};
 async function call(key,body){return worker.fetch(new Request('https://example.test/v1/admin/'+(body?'key':'licenses'),{method:body?'POST':'GET',headers:{'x-admin-key':key,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env)}
 const next='Test-key12!X';

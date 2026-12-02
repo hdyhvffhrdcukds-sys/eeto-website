@@ -9,7 +9,10 @@ database_name = "eeto-miracle-license-db"
 database_id = "37c1cb01-91de-4c7a-93db-db0359019b10"
 
 [vars]
-# 라이선스 발급 관리 화면을 제공하는 공식 홈페이지 주소입니다.
-CORS_ORIGIN = "https://hdyhvffhrdcukds-sys.github.io"
+# 관리자 화면은 이 서버가 /admin 에서 직접 내준다(2026-12-02: 홈페이지와 따로 관리).
+# 다른 사이트에서 관리자 요청을 부를 수 없도록 허용 출처를 비워 둔다.
+CORS_ORIGIN = ""
+# 관리자 접속을 정해진 곳에서만 받으려면 접속지(IP)를 쉼표로 적는다. 비워 두면 제한하지 않는다.
+ADMIN_ALLOWED_IPS = ""
 # 응답 메타데이터의 확인 기간입니다. 클라이언트는 캐시 인증/주기 확인에 사용하지 않습니다.
 LEASE_DAYS = "7"

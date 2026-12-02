@@ -8,6 +8,38 @@ GitHub 저장소의 `main` 브랜치에 `license-server` 변경을 올리면 Git
 
 현재 Worker와 D1 정보는 `wrangler.toml`에 연결되어 있습니다. 이 정보는 공개되어도 되는 식별자이며, 관리자 키나 고객 라이선스 키는 포함하지 않습니다.
 
+## 관리자 화면과 2단계 인증 (2026-12-02)
+
+관리자 화면은 홈페이지에 두지 않습니다. 이 서버가 직접 내줍니다.
+
+- 주소: `https://eeto-miracle-license.jjmen.workers.dev/admin` (홈페이지에는 화면도 링크도 없습니다)
+- 접속: 관리자 비밀번호 → 텔레그램으로 온 6자리 로그인 번호(5분 안에 입력) → 관리 화면
+- 번호가 맞으면 접속표를 받습니다. 관리자 요청은 비밀번호(`x-admin-key`)와 접속표(`x-admin-session`)가 모두 있어야 받습니다.
+  접속표는 15분 동안 쓰지 않거나 8시간이 지나면 끝납니다(화면은 10분에 잠깁니다).
+- 비밀번호나 번호를 다섯 번 틀리면 그 접속지를 잠급니다(1분, 2분, 4분 … 최대 1시간).
+- 접속과 변경은 접속지와 함께 남고, 관리 화면의 **접속·변경 기록**에서 봅니다.
+
+### 텔레그램 번호 켜기 (한 번만)
+
+1. 텔레그램에서 `@BotFather`에게 `/newbot`을 보내 봇을 만들고 봇 토큰을 받습니다.
+2. 만든 봇에게 아무 말이나 한 번 보냅니다. 그 뒤 `https://api.telegram.org/bot<토큰>/getUpdates`를 열어 `chat`의 `id`(숫자)를 확인합니다.
+3. Cloudflare의 Worker `eeto-miracle-license` → **Settings → Variables and Secrets**에 비밀값 두 개를 넣습니다(종류는 Secret).
+   - `TELEGRAM_BOT_TOKEN`: 봇 토큰
+   - `TELEGRAM_CHAT_ID`: 번호를 받을 대화의 id
+   명령으로 넣을 때는 `wrangler secret put TELEGRAM_BOT_TOKEN`, `wrangler secret put TELEGRAM_CHAT_ID`.
+4. 두 값이 들어간 순간부터 번호까지 맞아야 접속됩니다. 한 번이라도 번호로 접속한 뒤에는, 두 값이 빠져도 비밀번호만으로는 열리지 않습니다.
+
+두 값을 넣기 전에는 비밀번호만으로 접속되고, 관리 화면에 "2단계 인증이 꺼져 있습니다"가 보입니다.
+봇 토큰과 대화 id는 Git에 넣지 않습니다.
+
+텔레그램을 쓸 수 없게 됐을 때의 복구: Cloudflare에서 새 봇의 두 값을 다시 넣습니다. 그래도 안 되면 D1의 `admin_settings`에서
+`second_factor_enforced` 줄을 지우고 두 비밀값을 비우면 비밀번호만으로 접속됩니다(Cloudflare 계정 권한이 있어야 할 수 있습니다).
+
+### 접속지 제한 (선택)
+
+`wrangler.toml`의 `ADMIN_ALLOWED_IPS`에 접속지(IP)를 쉼표로 적으면 그곳에서만 관리자 화면과 요청을 받습니다.
+사무실 인터넷 주소가 바뀌면 접속할 수 없게 되므로, 주소가 고정일 때만 쓰십시오.
+
 ## 관리자 키 설정
 
 관리 화면의 **관리자 키 변경**에서 현재 키 인증 후 새 키를 지정할 수 있습니다.
@@ -23,13 +55,15 @@ D1 `admin_credentials`에는 SHA-256 해시만 저장하고, 브라우저 저장
 wrangler secret put ADMIN_API_KEY
 ```
 
-`wrangler.toml`의 `CORS_ORIGIN`은 실제 홈페이지 주소로 변경합니다. 예: `https://eeto.co.kr`
+`wrangler.toml`의 `CORS_ORIGIN`은 비워 둡니다. 관리자 화면이 이 서버에 있으므로 다른 사이트에서 관리자 요청을 부를 수 없게 합니다.
 
 관리자 키는 배포가 끝난 뒤 Cloudflare Worker의 **Settings → Variables and Secrets**에서도 추가할 수 있습니다. 출력된 Worker 주소를 MIRACLE의 라이선스 서버 주소로 사용합니다.
 
 ## 관리자 API
 
 관리자 키는 `x-admin-key` 헤더로만 전달합니다. 브라우저 주소창이나 GitHub 코드에 넣지 마십시오.
+텔레그램 번호가 켜져 있으면 아래 예처럼 키만으로 부르는 요청은 거부됩니다. 먼저 `POST /v1/admin/login`, `POST /v1/admin/login/verify`로
+접속표를 받아 `x-admin-session` 헤더에 함께 넣어야 합니다(보통은 관리 화면을 쓰면 됩니다).
 
 ### 라이선스 생성
 
@@ -59,7 +93,8 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 중지/만료/PC 인증 해제는 영구락보다 우선합니다. 작업 중인 프로그램은 다음 NC 내보내기에 반영됩니다.
 - 관리 API: GET /v1/admin/licenses/{id}/sessions, POST /v1/admin/licenses/{id}/release-device (activationId).
 - 0004-concurrent-sessions.sql을 적용한 서버와 v2 클라이언트를 함께 배포해야 합니다. 구형 클라이언트 요청은 426으로 업데이트를 안내합니다. 구형 오프라인 실행 파일 자체를 원격 변경할 수 없으므로 모든 PC에 새 버전을 설치해야 합니다.
-- 테스트: Node.js 24에서 각 *.test.mjs 실행. device-limit.test.mjs는 메모리 SQLite와 실제 Worker 라우트를 사용하며 운영 고객 데이터에 접근하지 않습니다.
+- 관리 화면을 고칠 때: `admin-page.source.txt`를 고치고 `node build-admin-page.mjs`를 실행합니다(`src/admin-page.js`가 다시 만들어집니다).
+- 테스트: Node.js 24에서 각 *.test.mjs 실행. admin-login.test.mjs는 2단계 인증·잠금·접속지 제한·기록을 봅니다(텔레그램은 가짜). device-limit.test.mjs는 메모리 SQLite와 실제 Worker 라우트를 사용하며 운영 고객 데이터에 접근하지 않습니다.
 
 ## 보안 원칙
 

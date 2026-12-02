@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>MIRACLE 관리자</title>
-  <link rel="icon" href="miracle-icon.png">
   <style>
     :root{--black:#0a0a0a;--white:#fff;--gray-100:#f5f5f5;--gray-200:#e5e5e5;--gray-400:#9ca3af;--gray-600:#4b5563;--gray-800:#1f2937;--accent:#1f6feb;--accent-dark:#1857c4;--accent-soft:#eef4ff;--radius:12px;--shadow:0 4px 24px rgba(0,0,0,.08)}
     *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Pretendard","Apple SD Gothic Neo","Malgun Gothic",sans-serif;background:var(--gray-100);color:var(--black);line-height:1.6;word-break:keep-all}
@@ -26,20 +25,25 @@
 </head>
 <body>
 <div class="topbar">
-  <a class="brand" href="index.html" aria-label="MIRACLE 홈페이지로"><img src="miracle-icon.png" alt="" width="36" height="36"><span><strong>MIRACLE</strong><small>by 레이저링크</small></span></a>
+  <span class="brand"><span><strong>MIRACLE</strong><small>라이선스 관리</small></span></span>
   <span class="tag">관리자</span>
-  <a class="home" href="index.html">홈페이지로 돌아가기</a>
 </div>
 <main class="wrap">
-  <header><div class="eyebrow">ADMIN</div><h1>MIRACLE 관리자</h1><p>관리자 전용 화면입니다. 관리자 비밀번호와 고객 라이선스는 이 브라우저에 저장되지 않습니다.</p></header>
+  <header><div class="eyebrow">ADMIN</div><h1>MIRACLE 관리자</h1><p>관리자 전용 화면입니다. 비밀번호와 텔레그램으로 받은 로그인 번호가 모두 맞아야 열립니다. 비밀번호와 고객 라이선스는 이 브라우저에 저장되지 않습니다.</p></header>
   <section class="card" id="gate">
     <form id="gateForm" class="grid" autocomplete="off">
       <label class="wide">관리자 비밀번호 <input id="gatePassword" type="password" autocomplete="off" maxlength="256" autofocus placeholder="관리자 비밀번호를 입력하세요"><span class="note">비밀번호는 라이선스 서버에서 확인합니다. 맞아야 관리 화면이 열립니다.</span></label>
       <div class="wide"><button id="gateEnter" type="submit">접속</button></div>
       <p class="wide" id="gateStatus" role="status" aria-live="polite"></p>
     </form>
+    <form id="codeForm" class="grid hidden" autocomplete="off">
+      <label class="wide">텔레그램 로그인 번호 <input id="gateCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="텔레그램으로 받은 6자리 번호"><span class="note">번호는 5분 동안만 쓸 수 있습니다. 받지 못했으면 취소하고 비밀번호부터 다시 입력하세요.</span></label>
+      <div class="wide"><button id="codeEnter" type="submit">확인</button> <button class="alt" id="codeCancel" type="button">취소</button></div>
+      <p class="wide" id="codeStatus" role="status" aria-live="polite"></p>
+    </form>
   </section>
   <div id="admin" class="hidden">
+  <section class="card hidden" id="secondFactorWarning"><h2>2단계 인증이 꺼져 있습니다</h2><p class="note">텔레그램 로그인 번호가 아직 설정되지 않아 비밀번호만으로 접속했습니다. 라이선스 서버에 TELEGRAM_BOT_TOKEN과 TELEGRAM_CHAT_ID를 넣으면 그때부터 번호까지 맞아야 접속됩니다.</p></section>
   <section class="card"><h2>라이선스 발급</h2><div class="grid">
     <div class="wide" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span class="note" id="sessionNote">접속 중 · 10분 동안 쓰지 않으면 자동으로 잠깁니다.</span><button class="alt" id="logout" type="button">로그아웃</button></div>
     <input id="adminKey" type="hidden">
@@ -60,12 +64,13 @@
     <div class="wide"><button id="create">새 라이선스 발급</button> <span class="note">발급한 라이선스 번호는 아래 목록에서 다시 확인할 수 있습니다.</span></div>
   </div></section>
   <section class="card"><h2>라이선스 목록</h2><button class="alt" id="refresh">라이선스 목록 새로고침</button><div id="result" class="hidden"></div><div id="list"></div></section>
+  <section class="card"><h2>접속·변경 기록</h2><button class="alt" id="loadLog">기록 보기</button><p class="note">누가 언제 어디서 접속했고, 어떤 라이선스를 내주거나 끊었는지 남습니다.</p><div id="log"></div></section>
   </div>
 </main><script>
-const API='https://eeto-miracle-license.jjmen.workers.dev/v1/admin/licenses';
+const API='/v1/admin/licenses';let adminSession='';
 const $=id=>document.getElementById(id),out=$('result'),list=$('list');
 function key(){return $('adminKey').value.trim()} function show(value){out.textContent=typeof value==='string'?value:JSON.stringify(value,null,2);out.classList.remove('hidden')}
-async function call(url,options={}){if(!key())throw Error('관리자 키를 입력하세요.');const response=await fetch(url,{...options,headers:{'content-type':'application/json','x-admin-key':key(),...(options.headers||{})}});const data=await response.json().catch(()=>({message:'서버 응답을 읽을 수 없습니다.'}));if(!response.ok)throw Error(data.message||data.code||'요청에 실패했습니다.');return data}
+async function call(url,options={}){if(!key())throw Error('관리자 키를 입력하세요.');const response=await fetch(url,{...options,headers:{'content-type':'application/json','x-admin-key':key(),...(adminSession?{'x-admin-session':adminSession}:{}),...(options.headers||{})}});const data=await response.json().catch(()=>({message:'서버 응답을 읽을 수 없습니다.'}));if(response.status===401&&/^admin_session/.test(data.code||'')){lock(data.message);throw Error(data.message)}if(!response.ok)throw Error(data.message||data.code||'요청에 실패했습니다.');return data}
 function stamp(value){return value?new Date(value).toLocaleDateString('ko-KR'):'제한 없음'}
 let requestVersion=0,lookupTimer;
 function resetKeyPanel(){for(const id of ['newAdminKey','confirmAdminKey']){$(id).value='';$(id).type='password'}$('keySaved').checked=false;$('showNewKey').textContent='새 키 보기';$('keyChangeStatus').textContent='';$('keyChangePanel').classList.add('hidden')}
@@ -106,30 +111,45 @@ list.addEventListener('change',async e=>{
   finally{box.disabled=false}
 });
 $('refresh').onclick=()=>{clearTimeout(lookupTimer);out.classList.add('hidden');refresh()};
-$('adminKey').addEventListener('input',()=>{clearTimeout(lookupTimer);requestVersion++;list.textContent='';out.textContent='';out.classList.add('hidden');$('refresh').disabled=false;if(key())lookupTimer=setTimeout(refresh,900)});
-$('adminKey').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('refresh').onclick()}});
 function escape(v){const d=document.createElement('div');d.textContent=v??'';return d.innerHTML}
-// ── 접속 확인(2026-12-02): 비밀번호가 서버에서 맞다고 확인돼야 관리 화면을 연다. ──
-// 비밀번호는 저장하지 않고(새로 고치면 다시 입력), 10분 동안 쓰지 않으면 잠근다. 틀릴 때마다 다시 시도하기까지 기다리는 시간이 늘어난다.
-const IDLE_LIMIT=10*60*1000;let failures=0,blockedUntil=0,idleTimer,blockTimer;
-function lock(message){clearTimeout(idleTimer);clearTimeout(lookupTimer);requestVersion++;$('adminKey').value='';$('gatePassword').value='';list.textContent='';out.textContent='';out.classList.add('hidden');resetKeyPanel();$('admin').classList.add('hidden');$('gate').classList.remove('hidden');$('gateStatus').textContent=message||'';$('gatePassword').focus()}
+// ── 접속 확인: 비밀번호가 서버에서 맞다고 확인되고, 텔레그램으로 받은 번호까지 맞아야 관리 화면을 연다. ──
+// 비밀번호와 접속표는 저장하지 않는다(새로 고치면 다시 로그인). 10분 동안 쓰지 않으면 잠근다. 잠금·횟수 제한은 서버가 한다.
+const IDLE_LIMIT=10*60*1000;let idleTimer,pendingKey='',challengeId='';
+function showGate(step){$('gateForm').classList.toggle('hidden',step!=='password');$('codeForm').classList.toggle('hidden',step!=='code')}
+function lock(message){clearTimeout(idleTimer);clearTimeout(lookupTimer);requestVersion++;const session=adminSession,current=key();adminSession='';pendingKey='';challengeId='';
+  if(session&&current)fetch('/v1/admin/logout',{method:'POST',headers:{'content-type':'application/json','x-admin-key':current,'x-admin-session':session},body:'{}'}).catch(()=>{});
+  $('adminKey').value='';$('gatePassword').value='';$('gateCode').value='';list.textContent='';$('log').textContent='';out.textContent='';out.classList.add('hidden');resetKeyPanel();$('admin').classList.add('hidden');$('gate').classList.remove('hidden');showGate('password');$('gateStatus').textContent=message||'';$('codeStatus').textContent='';$('gatePassword').focus()}
 function touch(){if($('admin').classList.contains('hidden'))return;clearTimeout(idleTimer);idleTimer=setTimeout(()=>lock('10분 동안 사용하지 않아 잠겼습니다. 다시 접속하세요.'),IDLE_LIMIT)}
 for(const name of ['click','keydown','pointermove','scroll'])addEventListener(name,touch,{passive:true});
-function waitNotice(){const left=Math.ceil((blockedUntil-Date.now())/1000);if(left<=0){$('gateEnter').disabled=false;$('gateStatus').textContent='다시 시도할 수 있습니다.';return}$('gateEnter').disabled=true;$('gateStatus').textContent=`비밀번호가 맞지 않습니다. ${left}초 뒤에 다시 시도하세요.`;blockTimer=setTimeout(waitNotice,1000)}
+async function post(path,keyValue,body){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-admin-key':keyValue},body:JSON.stringify(body||{})});const data=await response.json().catch(()=>({message:'서버 응답을 읽을 수 없습니다.'}));if(!response.ok)throw Error(data.message||'요청에 실패했습니다.');return data}
+async function enter(keyValue,session,secondFactor){adminSession=session||'';$('adminKey').value=keyValue;pendingKey='';challengeId='';$('gatePassword').value='';$('gateCode').value='';$('gateStatus').textContent='';$('codeStatus').textContent='';$('secondFactorWarning').classList.toggle('hidden',secondFactor);$('gate').classList.add('hidden');$('admin').classList.remove('hidden');touch();await refresh()}
 $('gateForm').onsubmit=async e=>{
-  e.preventDefault();clearTimeout(blockTimer);
-  if(Date.now()<blockedUntil){waitNotice();return}
+  e.preventDefault();
   const value=$('gatePassword').value.trim();if(!value){$('gateStatus').textContent='관리자 비밀번호를 입력하세요.';return}
   try{
     $('gateEnter').disabled=true;$('gateStatus').textContent='확인하는 중입니다…';
-    const response=await fetch(API,{headers:{'content-type':'application/json','x-admin-key':value}});
-    if(response.status===401){failures++;blockedUntil=Date.now()+Math.min(300,5*2**(failures-1))*1000;$('gatePassword').value='';waitNotice();return}
-    if(!response.ok)throw Error('라이선스 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.');
-    failures=0;$('adminKey').value=value;$('gatePassword').value='';$('gateStatus').textContent='';$('gate').classList.add('hidden');$('admin').classList.remove('hidden');touch();await refresh();
-  }catch(error){$('gateStatus').textContent=error.message.includes('fetch')?'라이선스 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.':error.message}
-  finally{if(Date.now()>=blockedUntil)$('gateEnter').disabled=false}
+    const data=await post('/v1/admin/login',value);
+    if(!data.secondFactor){await enter(value,'',false);return}
+    pendingKey=value;challengeId=data.challengeId;$('gatePassword').value='';showGate('code');$('codeStatus').textContent='텔레그램으로 로그인 번호를 보냈습니다.';$('gateCode').focus();
+  }catch(error){$('gatePassword').value='';$('gateStatus').textContent=/fetch/i.test(error.message)?'라이선스 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.':error.message}
+  finally{$('gateEnter').disabled=false}
 };
+$('codeForm').onsubmit=async e=>{
+  e.preventDefault();
+  const code=$('gateCode').value.replace(/\s/g,'');if(!/^\d{6}$/.test(code)){$('codeStatus').textContent='텔레그램으로 받은 6자리 번호를 입력하세요.';return}
+  try{
+    $('codeEnter').disabled=true;$('codeStatus').textContent='확인하는 중입니다…';
+    const data=await post('/v1/admin/login/verify',pendingKey,{challengeId,code});
+    await enter(pendingKey,data.session,true);
+  }catch(error){$('gateCode').value='';$('codeStatus').textContent=error.message}
+  finally{$('codeEnter').disabled=false}
+};
+$('codeCancel').onclick=()=>lock('');
 $('logout').onclick=()=>lock('로그아웃했습니다.');
+const LOG_NAMES={login:'접속',password_failed:'비밀번호 틀림',code_failed:'로그인 번호 틀림',login_code_sent:'로그인 번호 보냄',request:'변경 요청',create_license:'라이선스 발급',disable_license:'사용 중지',enable_license:'다시 사용',update_license:'기간·PC 수 수정',set_permanent:'영구락 변경',revoke_activation:'PC 인증 해제',release_device:'PC 사용 해제'};
+function logName(action){return LOG_NAMES[action]||action}
+$('loadLog').onclick=async()=>{try{$('loadLog').disabled=true;const data=await call('/v1/admin/log');const rows=[...data.access.map(x=>({at:x.created_at,text:logName(x.action)+(x.detail?' · '+x.detail:''),where:x.ip})),...data.changes.map(x=>({at:x.created_at,text:logName(x.action)+' · '+(x.customer_name||'삭제된 라이선스')+(x.detail&&x.detail!==x.customer_name?' · '+x.detail:''),where:''}))].sort((a,b)=>a.at<b.at?1:-1).slice(0,150);
+  $('log').innerHTML=rows.map(x=>'<p class="note">'+escape(new Date(x.at).toLocaleString('ko-KR'))+' · '+escape(x.text)+(x.where?' · '+escape(x.where):'')+'</p>').join('')||'<p class="note">기록이 없습니다.</p>'}catch(e){show(e.message)}finally{$('loadLog').disabled=false}};
 $('create').onclick=async()=>{try{$('create').disabled=true;const expires=$('expiresAt').value;const body={customerName:$('customerName').value.trim(),maxDevices:Number($('maxDevices').value),expiresAt:expires?new Date(expires+'T23:59:59+09:00').toISOString():null,features:['smart-pack']};const data=await call(API,{method:'POST',body:JSON.stringify(body)});show(`발급 완료 · ${data.customerName} · 라이선스 번호: ${data.licenseKey}`);await refresh()}catch(e){show(e.message)}finally{$('create').disabled=false}};
 list.onclick=async e=>{
 const usage=e.target.closest('button[data-sessions]');if(usage){try{const data=await call(API+'/'+usage.dataset.sessions+'/sessions');let box=usage.parentElement.querySelector('.sessions');if(!box){box=document.createElement('div');box.className='sessions';usage.parentElement.appendChild(box)}box.innerHTML=data.sessions.map(x=>'<p>'+escape(x.device_label)+' <button class="danger" data-release-device="'+x.activation_id+'" data-license="'+usage.dataset.sessions+'">사용 해제</button></p>').join('')||'<p>사용 중인 PC가 없습니다.</p>'}catch(err){show(err.message)}return}
