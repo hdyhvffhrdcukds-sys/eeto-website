@@ -10,12 +10,21 @@
   </style>
 </head>
 <body><main class="wrap">
-  <header><h1>MIRACLE 라이선스 관리</h1><p>관리자 키와 고객 라이선스는 이 브라우저에 저장되지 않습니다.</p></header>
+  <header><h1>MIRACLE 라이선스 관리</h1><p>관리자 전용 화면입니다. 관리자 비밀번호와 고객 라이선스는 이 브라우저에 저장되지 않습니다.</p></header>
+  <section class="card" id="gate">
+    <form id="gateForm" class="grid" autocomplete="off">
+      <label class="wide">관리자 비밀번호 <input id="gatePassword" type="password" autocomplete="off" maxlength="256" autofocus placeholder="관리자 비밀번호를 입력하세요"><span class="note">비밀번호는 라이선스 서버에서 확인합니다. 맞아야 관리 화면이 열립니다.</span></label>
+      <div class="wide"><button id="gateEnter" type="submit">접속</button> <a href="index.html" class="note" style="margin-left:12px">홈페이지로 돌아가기</a></div>
+      <p class="wide" id="gateStatus" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+  <div id="admin" class="hidden">
   <section class="card"><div class="grid">
-    <label class="wide">관리자 키 <input id="adminKey" type="password" autocomplete="off" placeholder="관리자 키를 입력하면 목록을 자동으로 불러옵니다"><span class="note">입력 후 잠시 기다리거나 Enter를 누르세요. 고객사명 등 발급 정보는 입력하지 않아도 됩니다.</span></label>
-    <div class="wide"><button class="alt" id="openKeyChange">관리자 키 변경</button></div>
+    <div class="wide" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><span class="note" id="sessionNote">접속 중 · 10분 동안 쓰지 않으면 자동으로 잠깁니다.</span><button class="alt" id="logout" type="button">로그아웃</button></div>
+    <input id="adminKey" type="hidden">
+    <div class="wide"><button class="alt" id="openKeyChange">관리자 비밀번호 변경</button></div>
     <div class="wide hidden" id="keyChangePanel">
-      <p class="note">위에 현재 관리자 키를 입력하세요. 변경 후 이전 키는 사용할 수 없습니다. 고객 라이선스는 유지됩니다.</p>
+      <p class="note">변경 후 이전 비밀번호는 사용할 수 없습니다. 고객 라이선스는 유지됩니다.</p>
       <label>새 관리자 키 <input id="newAdminKey" type="password" autocomplete="new-password" minlength="12" maxlength="128" placeholder="12자 이상 입력"></label>
       <label>새 관리자 키 확인 <input id="confirmAdminKey" type="password" autocomplete="new-password" maxlength="128"></label>
       <p><button type="button" class="alt" id="generateKey">안전한 키 자동 생성</button> <button type="button" class="alt" id="showNewKey">새 키 보기</button></p>
@@ -30,6 +39,7 @@
     <div class="wide"><button id="create">새 라이선스 발급</button> <span class="note">발급한 라이선스 번호는 아래 목록에서 다시 확인할 수 있습니다.</span></div>
   </div></section>
   <section class="card"><button class="alt" id="refresh">라이선스 목록 새로고침</button><div id="result" class="hidden"></div><div id="list"></div></section>
+  </div>
 </main><script>
 const API='https://eeto-miracle-license.jjmen.workers.dev/v1/admin/licenses';
 const $=id=>document.getElementById(id),out=$('result'),list=$('list');
@@ -78,6 +88,27 @@ $('refresh').onclick=()=>{clearTimeout(lookupTimer);out.classList.add('hidden');
 $('adminKey').addEventListener('input',()=>{clearTimeout(lookupTimer);requestVersion++;list.textContent='';out.textContent='';out.classList.add('hidden');$('refresh').disabled=false;if(key())lookupTimer=setTimeout(refresh,900)});
 $('adminKey').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('refresh').onclick()}});
 function escape(v){const d=document.createElement('div');d.textContent=v??'';return d.innerHTML}
+// ── 접속 확인(2026-12-02): 비밀번호가 서버에서 맞다고 확인돼야 관리 화면을 연다. ──
+// 비밀번호는 저장하지 않고(새로 고치면 다시 입력), 10분 동안 쓰지 않으면 잠근다. 틀릴 때마다 다시 시도하기까지 기다리는 시간이 늘어난다.
+const IDLE_LIMIT=10*60*1000;let failures=0,blockedUntil=0,idleTimer,blockTimer;
+function lock(message){clearTimeout(idleTimer);clearTimeout(lookupTimer);requestVersion++;$('adminKey').value='';$('gatePassword').value='';list.textContent='';out.textContent='';out.classList.add('hidden');resetKeyPanel();$('admin').classList.add('hidden');$('gate').classList.remove('hidden');$('gateStatus').textContent=message||'';$('gatePassword').focus()}
+function touch(){if($('admin').classList.contains('hidden'))return;clearTimeout(idleTimer);idleTimer=setTimeout(()=>lock('10분 동안 사용하지 않아 잠겼습니다. 다시 접속하세요.'),IDLE_LIMIT)}
+for(const name of ['click','keydown','pointermove','scroll'])addEventListener(name,touch,{passive:true});
+function waitNotice(){const left=Math.ceil((blockedUntil-Date.now())/1000);if(left<=0){$('gateEnter').disabled=false;$('gateStatus').textContent='다시 시도할 수 있습니다.';return}$('gateEnter').disabled=true;$('gateStatus').textContent=`비밀번호가 맞지 않습니다. ${left}초 뒤에 다시 시도하세요.`;blockTimer=setTimeout(waitNotice,1000)}
+$('gateForm').onsubmit=async e=>{
+  e.preventDefault();clearTimeout(blockTimer);
+  if(Date.now()<blockedUntil){waitNotice();return}
+  const value=$('gatePassword').value.trim();if(!value){$('gateStatus').textContent='관리자 비밀번호를 입력하세요.';return}
+  try{
+    $('gateEnter').disabled=true;$('gateStatus').textContent='확인하는 중입니다…';
+    const response=await fetch(API,{headers:{'content-type':'application/json','x-admin-key':value}});
+    if(response.status===401){failures++;blockedUntil=Date.now()+Math.min(300,5*2**(failures-1))*1000;$('gatePassword').value='';waitNotice();return}
+    if(!response.ok)throw Error('라이선스 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.');
+    failures=0;$('adminKey').value=value;$('gatePassword').value='';$('gateStatus').textContent='';$('gate').classList.add('hidden');$('admin').classList.remove('hidden');touch();await refresh();
+  }catch(error){$('gateStatus').textContent=error.message.includes('fetch')?'라이선스 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.':error.message}
+  finally{if(Date.now()>=blockedUntil)$('gateEnter').disabled=false}
+};
+$('logout').onclick=()=>lock('로그아웃했습니다.');
 $('create').onclick=async()=>{try{$('create').disabled=true;const expires=$('expiresAt').value;const body={customerName:$('customerName').value.trim(),maxDevices:Number($('maxDevices').value),expiresAt:expires?new Date(expires+'T23:59:59+09:00').toISOString():null,features:['smart-pack']};const data=await call(API,{method:'POST',body:JSON.stringify(body)});show(`발급 완료 · ${data.customerName} · 라이선스 번호: ${data.licenseKey}`);await refresh()}catch(e){show(e.message)}finally{$('create').disabled=false}};
 list.onclick=async e=>{
 const usage=e.target.closest('button[data-sessions]');if(usage){try{const data=await call(API+'/'+usage.dataset.sessions+'/sessions');let box=usage.parentElement.querySelector('.sessions');if(!box){box=document.createElement('div');box.className='sessions';usage.parentElement.appendChild(box)}box.innerHTML=data.sessions.map(x=>'<p>'+escape(x.device_label)+' <button class="danger" data-release-device="'+x.activation_id+'" data-license="'+usage.dataset.sessions+'">사용 해제</button></p>').join('')||'<p>사용 중인 PC가 없습니다.</p>'}catch(err){show(err.message)}return}
