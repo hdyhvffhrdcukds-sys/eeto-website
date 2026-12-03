@@ -187,6 +187,10 @@ function key(){return $('adminKey').value.trim()} function show(value){out.textC
 async function call(url,options={}){if(!key())throw Error('관리자 키를 입력하세요.');const response=await fetch(url,{...options,headers:{'content-type':'application/json','x-admin-key':key(),...(adminSession?{'x-admin-session':adminSession}:{}),...(options.headers||{})}});const data=await response.json().catch(()=>({message:'서버 응답을 읽을 수 없습니다.'}));if(response.status===401&&/^admin_session/.test(data.code||'')){lock(data.message);throw Error(data.message)}if(!response.ok)throw Error(data.message||data.code||'요청에 실패했습니다.');return data}
 function stamp(value){return value?new Date(value).toLocaleDateString('ko-KR'):'제한 없음'}
 function escape(v){const d=document.createElement('div');d.textContent=v??'';return d.innerHTML}
+// 기계 복사 승인(2026-12-04 사장님 지시): 승인하면 1시간 동안 그 업체 PC가 비밀번호 없이 기계 설정을 받아온다.
+// 승인 중이면 끝나는 시각과 '승인 취소', 아니면 '기계 복사 승인' 단추를 보인다.
+function clock(value){return new Date(value).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}
+function machineCopyButton(x){const on=x.machine_copy_until&&new Date(x.machine_copy_until).getTime()>Date.now();return on?`<button class="line" type="button" data-machine-copy="${x.id}" data-approve="0" data-name="${escape(x.customer_name)}" title="누르면 승인을 취소합니다">기계 복사 승인 중 · ${escape(clock(x.machine_copy_until))}까지</button>`:`<button class="line" type="button" data-machine-copy="${x.id}" data-approve="1" data-name="${escape(x.customer_name)}">기계 복사 승인 (1시간)</button>`}
 let requestVersion=0,lookupTimer;
 
 // ── 관리자 비밀번호 변경 ──
@@ -249,7 +253,7 @@ function render(){
       `<td class="num left ${d!==null&&d<=0?'over':s.k==='soon'?'soon':''}">${left}</td>`+
       `<td>${needsMaint(x)?`<span class="pill soon">${maintText(x)}</span>`:`<span class="note">${maintText(x)}</span>`}</td>`+
       `<td class="c perm"><input type="checkbox" data-permanent="${x.id}" ${x.expires_at?'':'checked'} aria-label="영구락"></td>`+
-      `<td><div class="acts"><button class="line" type="button" data-sessions="${x.id}">사용 PC</button><button class="line" type="button" data-edit="${x.id}" data-expiry="${x.expires_at||''}" data-devices="${x.max_devices}">기간·PC 수정</button><button class="danger" type="button" data-id="${x.id}" data-enabled="${x.enabled?0:1}">${x.enabled?'중지':'재활성화'}</button><button class="danger" type="button" data-delete="${x.id}" data-name="${escape(x.customer_name)}">삭제</button></div></td></tr>`;
+      `<td><div class="acts">${machineCopyButton(x)}<button class="line" type="button" data-sessions="${x.id}">사용 PC</button><button class="line" type="button" data-edit="${x.id}" data-expiry="${x.expires_at||''}" data-devices="${x.max_devices}">기간·PC 수정</button><button class="danger" type="button" data-id="${x.id}" data-enabled="${x.enabled?0:1}">${x.enabled?'중지':'재활성화'}</button><button class="danger" type="button" data-delete="${x.id}" data-name="${escape(x.customer_name)}">삭제</button></div></td></tr>`;
   }).join('');
 }
 document.querySelectorAll('th[data-sort]').forEach(th=>th.onclick=()=>{const k=th.dataset.sort;if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1}render()});
@@ -318,7 +322,7 @@ $('codeCancel').onclick=()=>lock('');
 $('logout').onclick=()=>lock('로그아웃했습니다.');
 
 // ── 접속·변경 기록: 표로 본다. ──
-const LOG_NAMES={login:'접속',password_failed:'비밀번호 틀림',code_failed:'로그인 번호 틀림',login_code_sent:'로그인 번호 보냄',request:'변경 요청',create_license:'라이선스 발급',disable_license:'사용 중지',enable_license:'다시 사용',update_license:'기간·PC 수 수정',set_permanent:'영구락 변경',revoke_activation:'PC 인증 해제',release_device:'PC 사용 해제'};
+const LOG_NAMES={login:'접속',password_failed:'비밀번호 틀림',code_failed:'로그인 번호 틀림',login_code_sent:'로그인 번호 보냄',request:'변경 요청',create_license:'라이선스 발급',disable_license:'사용 중지',enable_license:'다시 사용',update_license:'기간·PC 수 수정',set_permanent:'영구락 변경',revoke_activation:'PC 인증 해제',release_device:'PC 사용 해제',approve_machine_copy:'기계 복사 승인(1시간)',cancel_machine_copy:'기계 복사 승인 취소',machine_copy_used:'기계 설정 받아오기(승인으로 비밀번호 생략)'};
 function logName(action){return LOG_NAMES[action]||action}
 $('loadLog').onclick=async()=>{try{$('loadLog').disabled=true;const data=await call('/v1/admin/log');const items=[...data.access.map(x=>({at:x.created_at,kind:logName(x.action),target:'',detail:x.detail||'',where:x.ip||''})),...data.changes.map(x=>({at:x.created_at,kind:logName(x.action),target:x.customer_name||'삭제된 라이선스',detail:x.detail&&x.detail!==x.customer_name?x.detail:'',where:''}))].sort((a,b)=>a.at<b.at?1:-1).slice(0,150);
   $('log').innerHTML=items.length?'<div class="sheet"><table><thead><tr><th class="no">No</th><th>일시</th><th>구분</th><th>고객사</th><th>내용</th><th>접속 위치(IP)</th></tr></thead><tbody>'+items.map((x,i)=>'<tr class="row'+(i%2?' alt':'')+'"><td class="no">'+(i+1)+'</td><td>'+escape(new Date(x.at).toLocaleString('ko-KR'))+'</td><td>'+escape(x.kind)+'</td><td>'+escape(x.target)+'</td><td class="wrap">'+escape(x.detail)+'</td><td>'+escape(x.where)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="note">기록이 없습니다.</p>'}catch(e){show(e.message)}finally{$('loadLog').disabled=false}};
@@ -334,6 +338,9 @@ $('copyAssistant').onclick=async()=>{const clean=v=>String(v??'').replace(/[\t\r
 
 $('create').onclick=async()=>{try{$('create').disabled=true;const expires=$('expiresAt').value;const body={customerName:$('customerName').value.trim(),maxDevices:Number($('maxDevices').value),expiresAt:expires?new Date(expires+'T23:59:59+09:00').toISOString():null,features:['smart-pack']};const data=await call(API,{method:'POST',body:JSON.stringify(body)});show(`발급 완료 · ${data.customerName} · 라이선스 번호: ${data.licenseKey}`);await refresh()}catch(e){show(e.message)}finally{$('create').disabled=false}};
 list.onclick=async e=>{
+const machine=e.target.closest('button[data-machine-copy]');if(machine){const approve=machine.dataset.approve==='1';
+  if(!confirm(approve?`'${machine.dataset.name}'의 기계 설정 받아오기를 지금부터 1시간 동안 비밀번호 없이 허용할까요?\n이 라이선스로 등록된 모든 PC에 적용됩니다.`:`'${machine.dataset.name}'의 기계 복사 승인을 취소할까요? 이후에는 다시 비밀번호를 묻습니다.`))return;
+  try{machine.disabled=true;const data=await call(`${API}/${machine.dataset.machineCopy}/machine-copy`,{method:'POST',body:JSON.stringify({approve})});show(approve?`기계 복사 승인 · ${clock(data.approvedUntil)}까지 '${machine.dataset.name}'에서 비밀번호 없이 기계 설정을 받아올 수 있습니다.`:'기계 복사 승인을 취소했습니다.');await refresh()}catch(err){show(err.message);machine.disabled=false}return}
 const copy=e.target.closest('button[data-copy]');if(copy){try{await navigator.clipboard.writeText(copy.dataset.copy);copy.textContent='복사됨';setTimeout(()=>copy.textContent='복사',1200)}catch{show('복사하지 못했습니다. 번호를 직접 선택해 복사하세요.')}return}
 const usage=e.target.closest('button[data-sessions]');if(usage){try{const data=await call(API+'/'+usage.dataset.sessions+'/sessions');const tr=usage.closest('tr');let det=tr.nextElementSibling;if(!det||!det.classList.contains('detail')){det=document.createElement('tr');det.className='detail';det.innerHTML='<td class="no"></td><td colspan="12"><div class="sessions"></div></td>';tr.after(det)}det.querySelector('.sessions').innerHTML='<b>사용 중 PC</b>'+(data.sessions.map(x=>'<p>'+escape(x.device_label)+' <button class="danger" type="button" data-release-device="'+x.activation_id+'" data-license="'+usage.dataset.sessions+'">사용 해제</button></p>').join('')||'<p>사용 중인 PC가 없습니다.</p>')}catch(err){show(err.message)}return}
 const release=e.target.closest('button[data-release-device]');if(release){if(!confirm('이 PC의 사용권을 해제할까요? 실행 중이면 다음 NC 내보내기가 차단됩니다. 비정상 종료한 PC인지 확인하세요.'))return;try{await call(API+'/'+release.dataset.license+'/release-device',{method:'POST',body:JSON.stringify({activationId:release.dataset.releaseDevice})});await refresh()}catch(err){show(err.message)}return}

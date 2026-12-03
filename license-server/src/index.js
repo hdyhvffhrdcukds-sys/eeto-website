@@ -21,6 +21,7 @@ const ADMIN_SESSION_MAX_MS = 8 * 3_600_000;
 const ADMIN_CODE_TTL_MS = 5 * 60_000;
 const ADMIN_CODE_MAX_TRIES = 5;
 const ADMIN_FREE_FAILURES = 5;                   // 이 횟수부터 잠근다(1분, 2분, 4분 … 최대 1시간).
+const MACHINE_COPY_MS = 3_600_000;               // 기계 복사 승인은 1시간 동안 유효하다.
 function requireSession(body) {
   if (body.protocolVersion !== 2) throw new HttpError(426, "client_update_required", "동시 사용 인증을 지원하는 최신 미라클로 업데이트해 주세요.");
   return requiredString(body.sessionId, "sessionId", 128);
@@ -44,6 +45,8 @@ export default {
         response = await releaseSession(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/assistant/log")
         response = await assistantLog(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/machine-copy")
+        response = await machineCopy(request, env);
       else if (request.method === "GET" && url.pathname === "/v1/admin/assistant")
         response = await adminAssistant(request, env);
       else if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
@@ -60,6 +63,8 @@ export default {
         response = await changeAdminKey(request, env);
       else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/permanent$/.test(url.pathname))
         response = await setPermanentLicense(request, env, url.pathname.split("/")[4]);
+      else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/machine-copy$/.test(url.pathname))
+        response = await setMachineCopy(request, env, url.pathname.split("/")[4]);
       else if (request.method === "POST" && url.pathname === "/v1/admin/licenses")
         response = await createLicense(request, env);
       else if (request.method === "GET" && url.pathname === "/v1/admin/licenses")
@@ -229,6 +234,45 @@ async function adminAssistant(request, env) {
   return json({ total: Number(total?.n ?? 0), customers: Number(total?.customers ?? 0), phrases: rows.results });
 }
 
+// 기계 복사 승인 (2026-12-04 사장님 지시): 관리자가 승인하면 1시간 동안 그 업체의 PC는
+// 설정 받아오기에서 기계 설정을 비밀번호 없이 받는다. 승인은 업체(라이선스) 단위이며, 다시 누르면 지금부터 1시간으로 늘어난다.
+async function setMachineCopy(request, env, licenseId) {
+  await requireAdmin(request, env);
+  const body = await readJson(request);
+  if (typeof body.approve !== "boolean") throw new HttpError(400, "invalid_approve", "승인 여부를 확인하세요.");
+  const license = await env.DB.prepare("SELECT id FROM licenses WHERE id = ?").bind(licenseId).first();
+  if (!license) return error(404, "license_not_found", "라이선스를 찾을 수 없습니다.");
+  if (!body.approve) {
+    await env.DB.prepare("DELETE FROM machine_copy_approvals WHERE license_id = ?").bind(licenseId).run();
+    await audit(env, licenseId, "cancel_machine_copy", "");
+    return json({ ok: true, approvedUntil: null });
+  }
+  const now = Date.now();
+  const approvedUntil = new Date(now + MACHINE_COPY_MS).toISOString();
+  await env.DB.prepare(`INSERT INTO machine_copy_approvals (license_id, approved_until, approved_at) VALUES (?, ?, ?)
+      ON CONFLICT(license_id) DO UPDATE SET approved_until = excluded.approved_until, approved_at = excluded.approved_at`)
+    .bind(licenseId, approvedUntil, new Date(now).toISOString()).run();
+  await audit(env, licenseId, "approve_machine_copy", approvedUntil);
+  return json({ ok: true, approvedUntil });
+}
+
+// 미라클이 기계 설정을 받아오기 직전에 묻는다. 활성화된 PC만 물을 수 있고, 사용권(세션)은 잡지도 확인하지도 않는다.
+// 승인 중이면 승인 끝 시각을 돌려주고, 비밀번호 없이 받은 일을 기록에 남긴다. 승인이 없으면 미라클은 비밀번호를 묻는다.
+async function machineCopy(request, env) {
+  const body = await readJson(request);
+  const tokenHash = await sha256(requiredString(body.activationToken, "activationToken", 256));
+  const deviceHash = await sha256(requiredString(body.deviceId, "deviceId", 256));
+  const activation = await env.DB.prepare(`SELECT a.id, a.license_id, a.device_hash, a.device_label, a.revoked_at, l.expires_at, l.enabled
+      FROM activations a JOIN licenses l ON l.id = a.license_id WHERE a.token_hash = ?`).bind(tokenHash).first();
+  if (!activation || activation.revoked_at || activation.device_hash !== deviceHash || !activation.enabled || isExpired(activation.expires_at))
+    return error(403, "activation_unavailable", "활성화가 유효하지 않습니다.");
+  const approval = await env.DB.prepare("SELECT approved_until FROM machine_copy_approvals WHERE license_id = ? AND approved_until > ?")
+    .bind(activation.license_id, isoNow()).first();
+  if (!approval) return json({ ok: true, approved: false });
+  await audit(env, activation.license_id, "machine_copy_used", activation.device_label);
+  return json({ ok: true, approved: true, approvedUntil: approval.approved_until });
+}
+
 async function listSessions(request, env, licenseId) {
   await requireAdmin(request,env);
   const rows=await env.DB.prepare(`SELECT a.id AS activation_id,a.device_label,MIN(s.created_at) AS started_at
@@ -275,7 +319,8 @@ async function listLicenses(request, env) {
   const results = await env.DB.prepare(`SELECT l.id, l.key_value, l.key_suffix, l.customer_name, l.max_devices, l.expires_at, l.enabled,
       l.features_json, l.created_at, l.updated_at,
       COUNT(DISTINCT CASE WHEN a.revoked_at IS NULL AND s.released_at IS NULL AND s.session_hash IS NOT NULL THEN a.id END) AS active_devices,
-      COUNT(DISTINCT CASE WHEN a.revoked_at IS NULL THEN a.id END) AS registered_devices
+      COUNT(DISTINCT CASE WHEN a.revoked_at IS NULL THEN a.id END) AS registered_devices,
+      (SELECT m.approved_until FROM machine_copy_approvals m WHERE m.license_id = l.id) AS machine_copy_until
       FROM licenses l LEFT JOIN activations a ON a.license_id = l.id LEFT JOIN license_sessions s ON s.activation_id=a.id GROUP BY l.id ORDER BY l.created_at DESC LIMIT 500`).all();
   return json({ licenses: results.results.map(x => ({ ...x, features: JSON.parse(x.features_json) })) });
 }
@@ -345,6 +390,7 @@ async function deleteLicense(request, env, licenseId) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM activations WHERE license_id = ?").bind(licenseId),
     env.DB.prepare("DELETE FROM audit_log WHERE license_id = ?").bind(licenseId),
+    env.DB.prepare("DELETE FROM machine_copy_approvals WHERE license_id = ?").bind(licenseId),
     env.DB.prepare("DELETE FROM licenses WHERE id = ?").bind(licenseId)
   ]);
   return json({ ok: true });

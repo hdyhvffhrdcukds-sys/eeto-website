@@ -7,6 +7,7 @@ const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
 db.exec(readFileSync(new URL('./migrations/0004-concurrent-sessions.sql', import.meta.url), 'utf8'));
 db.exec(readFileSync(new URL('./migrations/0005-admin-second-factor.sql', import.meta.url), 'utf8'));
+db.exec(readFileSync(new URL('./migrations/0007-machine-copy-approval.sql', import.meta.url), 'utf8'));
 db.exec('ALTER TABLE licenses ADD COLUMN key_value TEXT; CREATE TABLE admin_credentials(id INTEGER PRIMARY KEY, key_hash TEXT, bootstrap_hash TEXT)');
 const env = { ADMIN_API_KEY:'isolated-test-only', DB:{
   prepare(sql) { return { async all() { return {results:db.prepare(sql).all()}; }, bind(...args) { return {
