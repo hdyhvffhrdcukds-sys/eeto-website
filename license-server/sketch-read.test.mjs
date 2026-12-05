@@ -6,7 +6,7 @@ import worker from './src/index.js';
 import { INSTRUCTIONS } from './src/sketch-prompt.js';
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-for (const name of ['0004-concurrent-sessions', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads'])
+for (const name of ['0004-concurrent-sessions', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads', '0009-sketch-queue'])
   db.exec(readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8'));
 db.exec('ALTER TABLE licenses ADD COLUMN key_value TEXT; CREATE TABLE admin_credentials(id INTEGER PRIMARY KEY, key_hash TEXT, bootstrap_hash TEXT)');
 const env = { ADMIN_API_KEY:'isolated-test-only', ANTHROPIC_API_KEY:'test-ai-key', SKETCH_DAILY_LIMIT:'2', DB:{
@@ -94,6 +94,50 @@ await test('the admin sees reads per customer', async()=>{
   assert.equal(usage.status,200);
   assert.ok(usage.body.customers.some(c=>c.customer==='가 업체'&&c.reads===1&&c.ok===1));
   assert.equal((await request('admin/sketch',null,'GET',false)).status,401);
+});
+// ── 사장님 PC 확인함 (2026-12-05) ──
+async function pc(name, deviceId='pc') {
+  const created=await request('admin/licenses',{customerName:name,maxDevices:1});
+  const activated=await request('activate',{licenseKey:created.body.licenseKey,deviceId,sessionId:created.body.id+deviceId,protocolVersion:2});
+  const who={activationToken:activated.body.activationToken,deviceId};
+  return {id:created.body.id,who,call:(path,extra={},admin=false)=>request(path,{...who,...extra},'POST',admin)};
+}
+const sample={parts:[{name:'6t-100x50',thickness:6,quantity:2,material:null,outline:[{x:0,y:0,bulge:0},{x:100,y:0,bulge:0},{x:100,y:50,bulge:0},{x:0,y:50,bulge:0}],holes:[],inner_contours:[],uncertain:[],photo_box:null,shape_box:null}],notes:[]};
+await test('once an owner PC is set, photos wait for it even with a server key; only it reads them and the customer gets the answer', async()=>{
+  sent=[];
+  {
+    const owner=await pc('사장님'), shop=await pc('바 업체'), other=await pc('사 업체');
+    assert.equal((await owner.call('sketch/queue')).status,403, 'not an operator yet');
+    assert.equal((await owner.call('admin/sketch/operator')).status,401, 'registering needs the admin password');
+    assert.equal((await owner.call('admin/sketch/operator',{},true)).status,200);
+    const big='/9j/'+'A'.repeat(2_000_000);
+    const queued=await shop.call('sketch/read',{image:big});
+    assert.equal(queued.status,202); assert.equal(queued.body.queued,true);
+    const jobId=queued.body.jobId;
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM sketch_job_chunks WHERE job_id=?').get(jobId).n),3);
+    assert.equal((await shop.call('sketch/result',{jobId})).body.status,'waiting');
+    assert.equal((await other.call('sketch/result',{jobId})).status,404, 'another customer cannot see it');
+    assert.equal((await shop.call('sketch/queue')).status,403, 'a customer cannot list the queue');
+    assert.equal((await shop.call('sketch/job',{jobId})).status,403, 'a customer cannot take a photo');
+    const list=await owner.call('sketch/queue');
+    assert.deepEqual(list.body.jobs.map(j=>[j.id,j.customer]),[[jobId,'바 업체']]);
+    const job=await owner.call('sketch/job',{jobId});
+    assert.equal(job.status,200); assert.equal(job.body.image,big);
+    assert.equal((await owner.call('sketch/job',{jobId})).status,409, 'not taken twice');
+    assert.equal((await owner.call('sketch/queue')).body.jobs.length,0);
+    assert.equal((await owner.call('sketch/answer',{jobId,reading:sample})).status,200);
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM sketch_job_chunks WHERE job_id=?').get(jobId).n),0, 'photo deleted after the answer');
+    const done=await shop.call('sketch/result',{jobId});
+    assert.deepEqual([done.body.status,done.body.reading.parts[0].name],['done','6t-100x50']);
+    assert.equal(db.prepare('SELECT status FROM sketch_reads WHERE id=?').get(jobId).status,'ok');
+    assert.equal((await owner.call('sketch/answer',{jobId,reading:sample})).status,409, 'answered once');
+    const second=(await shop.call('sketch/read',{image:'/9j/BBBB'})).body.jobId;
+    await owner.call('sketch/job',{jobId:second});
+    await owner.call('sketch/answer',{jobId:second,message:'사진이 흐려 읽지 못했습니다.'});
+    assert.deepEqual(Object.values((await shop.call('sketch/result',{jobId:second})).body).slice(1),['failed','사진이 흐려 읽지 못했습니다.']);
+    assert.equal((await shop.call('sketch/read',{image:'/9j/CCCC'})).status,429, 'queued photos count toward the daily limit');
+    assert.equal(sent.length,0, 'no AI key is used');
+  }
 });
 globalThis.fetch = realFetch;
 if (failures.length) { console.error(`${failures.length} failed`); process.exit(1); }
