@@ -33,6 +33,7 @@ jobs:
           node admin-login.test.mjs
           node assistant-log.test.mjs
           node machine-copy.test.mjs
+          node sketch-read.test.mjs
           node build-admin-page.mjs --check
 
       - name: Create or update the license database tables

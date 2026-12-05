@@ -1,6 +1,7 @@
 /*
  * EETO MIRACLE license service.
- * Secrets are added with `wrangler secret put`: ADMIN_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+ * Secrets are added with `wrangler secret put`: ADMIN_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
+ * ANTHROPIC_API_KEY (그린 도면 사진 읽기, sketch.js — 없으면 사진 읽기만 '준비 안 됨'으로 답한다).
  * Never add administrator secrets or real customer keys to Git.
  *
  * 관리자(2026-12-02 사장님 지시: 홈페이지와 따로 관리, 텔레그램 번호로 2단계 인증)
@@ -12,6 +13,7 @@
  *  - ADMIN_ALLOWED_IPS(쉼표로 구분)를 넣으면 그 접속지에서만 관리자 화면과 요청을 받는다.
  */
 import ADMIN_PAGE from "./admin-page.js";
+import { sketchRead, sketchUsage } from "./sketch.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const LICENSE_KEY_PREFIX = "MIR";
@@ -47,6 +49,10 @@ export default {
         response = await assistantLog(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/machine-copy")
         response = await machineCopy(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/sketch/read")
+        response = await sketchRead(request, env);
+      else if (request.method === "GET" && url.pathname === "/v1/admin/sketch")
+        response = await (async () => { await requireAdmin(request, env); return json({ ok: true, customers: await sketchUsage(env) }); })();
       else if (request.method === "GET" && url.pathname === "/v1/admin/assistant")
         response = await adminAssistant(request, env);
       else if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
