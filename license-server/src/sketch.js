@@ -98,7 +98,7 @@ export async function sketchRead(request, env, fetcher = fetch) {
   return json({ ok: true, reading, model: answer.model ?? SKETCH_MODEL, remaining: Math.max(0, limit - used - 1) });
 }
 
-async function findActivation(env, token, device) {
+export async function findActivation(env, token, device) {
   if (!token || !device) return null;
   const activation = await env.DB.prepare(`SELECT a.id, a.license_id, a.device_hash, a.revoked_at, l.expires_at, l.enabled, l.customer_name
       FROM activations a JOIN licenses l ON l.id = a.license_id WHERE a.token_hash = ?`).bind(await sha256(token)).first();

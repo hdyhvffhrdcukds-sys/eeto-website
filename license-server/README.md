@@ -107,6 +107,16 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 표: `assistant_log` (`migrations/0006-assistant-log.sql`). 라이선스를 삭제해도 모은 문장은 남고 고객사 이름만 '삭제된 라이선스'로 보입니다.
 - 테스트: `node assistant-log.test.mjs`.
 
+## AI 수리요청 (2026-12-06)
+
+업체가 미라클의 **AI 수리요청** 창에서 문제 종류·설명과 파일(DWG·오더·WS)을 보내면, 사장님이 승인한 뒤 고쳐 업데이트하고 그 업체에 완료를 알립니다(`src/repair.js`).
+
+- 업체 PC: `POST /v1/repair/request`(`activationToken`, `deviceId`, `category`, `message`, `files[{name,data(base64)}]`, `appVersion`). 파일은 5개, 모두 합쳐 약 6MB까지. PC 하나가 하루 5번(`REPAIR_DAILY_LIMIT`). 업체가 직접 붙인 파일만 받습니다.
+- 사장님 알림: 텔레그램 비밀값이 있으면 업체 이름·종류·내용·파일 이름을 텔레그램으로 보냅니다. `ANTHROPIC_API_KEY`가 있으면 긴 글을 세 줄로 정리하고, 없거나 실패하면 쓴 글을 그대로 보냅니다.
+- 사장님 PC(그린 도면 확인 PC로 지정된 PC만): `POST /v1/repair/queue`, `/v1/repair/file`, `/v1/repair/update`(`received`·`approved`·`done`(버전 필수)·`rejected`). 받음·완료·반려가 되면 서버의 파일 조각을 지웁니다. 받아 가지 않은 파일도 14일 뒤, 요청 글은 180일 뒤 지웁니다.
+- 업체 PC: `POST /v1/repair/status`(자기 업체 요청 90일), `/v1/repair/seen`(완료 알림을 띄움).
+- 표: `repair_requests`, `repair_request_chunks` (`migrations/0010-repair-requests.sql`). 테스트: `node repair-request.test.mjs`.
+
 ## 보안 원칙
 
 - `ADMIN_API_KEY`, 고객 키, D1 덤프를 Git에 커밋하지 않습니다.

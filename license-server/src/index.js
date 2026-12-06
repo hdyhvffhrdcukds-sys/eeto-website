@@ -1,7 +1,7 @@
 /*
  * EETO MIRACLE license service.
  * Secrets are added with `wrangler secret put`: ADMIN_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
- * ANTHROPIC_API_KEY (그린 도면 사진 읽기, sketch.js — 없으면 사장님 PC 확인함으로 보낸다).
+ * ANTHROPIC_API_KEY (그린 도면 사진 읽기, sketch.js — 없으면 사장님 PC 확인함으로 보낸다. AI 수리요청 글 정리, repair.js — 없으면 쓴 글 그대로).
  * Never add administrator secrets or real customer keys to Git.
  *
  * 관리자(2026-12-02 사장님 지시: 홈페이지와 따로 관리, 텔레그램 번호로 2단계 인증)
@@ -14,6 +14,7 @@
  */
 import ADMIN_PAGE from "./admin-page.js";
 import { sketchRead, sketchUsage, sketchResult, sketchOperatorRegister, sketchQueue, sketchJob, sketchAnswer } from "./sketch.js";
+import { repairRequest, repairStatus, repairSeen, repairQueue, repairFile, repairUpdate } from "./repair.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const LICENSE_KEY_PREFIX = "MIR";
@@ -59,6 +60,18 @@ export default {
         response = await sketchJob(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/sketch/answer")
         response = await sketchAnswer(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/repair/request")
+        response = await repairRequest(request, env, text => env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID ? sendTelegram(env, text) : Promise.resolve(false));
+      else if (request.method === "POST" && url.pathname === "/v1/repair/status")
+        response = await repairStatus(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/repair/seen")
+        response = await repairSeen(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/repair/queue")
+        response = await repairQueue(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/repair/file")
+        response = await repairFile(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/repair/update")
+        response = await repairUpdate(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/admin/sketch/operator")
         response = await sketchOperatorRegister(request, env, requireAdmin);
       else if (request.method === "GET" && url.pathname === "/v1/admin/sketch")
