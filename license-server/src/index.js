@@ -15,6 +15,7 @@
 import ADMIN_PAGE from "./admin-page.js";
 import { sketchRead, sketchUsage, sketchResult, sketchOperatorRegister, sketchQueue, sketchJob, sketchAnswer } from "./sketch.js";
 import { repairRequest, repairStatus, repairSeen, repairQueue, repairFile, repairUpdate } from "./repair.js";
+import { unfoldCase, unfoldCollect, unfoldCollected } from "./unfold.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const LICENSE_KEY_PREFIX = "MIR";
@@ -72,6 +73,12 @@ export default {
         response = await repairFile(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/repair/update")
         response = await repairUpdate(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/unfold/case")
+        response = await unfoldCase(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/unfold/collect")
+        response = await unfoldCollect(request, env);
+      else if (request.method === "POST" && url.pathname === "/v1/unfold/collected")
+        response = await unfoldCollected(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/admin/sketch/operator")
         response = await sketchOperatorRegister(request, env, requireAdmin);
       else if (request.method === "GET" && url.pathname === "/v1/admin/sketch")

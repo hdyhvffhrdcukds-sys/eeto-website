@@ -117,6 +117,14 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 업체 PC: `POST /v1/repair/status`(자기 업체 요청 90일), `/v1/repair/seen`(완료 알림을 띄움).
 - 표: `repair_requests`, `repair_request_chunks` (`migrations/0010-repair-requests.sql`). 테스트: `node repair-request.test.mjs`.
 
+## 도면전개 학습 사례 (2026-12-07)
+
+미라클 도면전개에서 사람이 엔진이 읽은 값(재질·두께·형상·치수 등)을 고친 사례와 엔진이 전개하지 못한 도면을 모읍니다(`src/unfold.js`). 사장님 지시로 고객 동의 없이 모든 PC에서 보냅니다. 보내는 것은 고른 영역의 선과 읽은 값·고친 값뿐입니다(도면 파일 전체·오더·WS 없음).
+
+- 모든 PC: `POST /v1/unfold/case`(`activationToken`, `deviceId`, `case{id, outcome(corrected·reedited·failed), changes[], engine, final, appVersion, …}`). 같은 사례는 한 번만 남습니다. 한 건 약 1.4MB까지, PC 하나가 하루 300건. 받아 가지 않은 사례가 모두 합쳐 150MB를 넘으면 429로 돌려보내고 PC가 갖고 있다가 다음에 보냅니다.
+- 사장님 PC(그린 도면 확인 PC로 지정된 PC만): `POST /v1/unfold/collect`(오래된 것부터 10건), `/v1/unfold/collected`(`ids[]`). 받아 간 사례는 서버에서 내용(`case_json`)을 지우고 업체·버전·고친 항목·크기만 남깁니다. 미라클이 켜질 때 `%LOCALAPPDATA%\HanCut\unfold-learning\collected`에 받아 둡니다(고객 자료: 커밋·업로드 금지).
+- 표: `unfold_cases` (`migrations/0011-unfold-cases.sql`). 테스트: `node unfold-case.test.mjs`.
+
 ## 보안 원칙
 
 - `ADMIN_API_KEY`, 고객 키, D1 덤프를 Git에 커밋하지 않습니다.

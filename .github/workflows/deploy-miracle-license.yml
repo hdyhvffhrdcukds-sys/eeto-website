@@ -35,6 +35,7 @@ jobs:
           node machine-copy.test.mjs
           node sketch-read.test.mjs
           node repair-request.test.mjs
+          node unfold-case.test.mjs
           node build-admin-page.mjs --check
 
       - name: Create or update the license database tables
