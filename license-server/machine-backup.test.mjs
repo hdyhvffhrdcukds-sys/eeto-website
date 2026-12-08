@@ -93,10 +93,13 @@ await test('uploads need an activation and a gzip file; lists and files need the
   assert.equal((await request('admin/machine-backups/none',null,'GET',true)).status,404);
 });
 await send(other,file('나 업체 설정'));
-await test('deleting the customer deletes its backups', async()=>{
+await test('deleting the customer keeps its backups; they stay listed and downloadable', async()=>{
   assert.equal((await request('admin/licenses/'+other.id,null,'DELETE',true)).status,200);
-  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM machine_backups WHERE license_id = ?').get(other.id).n),0);
-  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM machine_backup_chunks WHERE backup_id NOT IN (SELECT id FROM machine_backups)').get().n),0);
+  const kept=(await request('admin/machine-backups',null,'GET',true)).body.backups;
+  assert.equal(kept.length,1); assert.equal(kept[0].customer,'나 업체');
+  const got=await fileOf(kept[0].id);
+  assert.equal(got.content,file('나 업체 설정')); assert.match(got.body.name,/^나 업체-/);
+  assert.equal((await request('admin/machine-backups',null,'GET')).status,401);
   assert.ok((await list(shop.id)).body.backups.length>0);
 });
 if(failures.length){ console.error(failures.length+' failed'); process.exit(1); }

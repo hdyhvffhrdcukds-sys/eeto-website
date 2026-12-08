@@ -16,7 +16,7 @@ import ADMIN_PAGE from "./admin-page.js";
 import { sketchRead, sketchUsage, sketchResult, sketchOperatorRegister, sketchQueue, sketchJob, sketchAnswer } from "./sketch.js";
 import { repairRequest, repairStatus, repairSeen, repairQueue, repairFile, repairUpdate } from "./repair.js";
 import { unfoldCase, unfoldCollect, unfoldCollected } from "./unfold.js";
-import { machineBackup, machineBackupList, machineBackupFile, machineBackupDeleteStatements } from "./backup.js";
+import { machineBackup, machineBackupList, machineBackupFile } from "./backup.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const LICENSE_KEY_PREFIX = "MIR";
@@ -78,6 +78,8 @@ export default {
         response = await machineBackup(request, env);
       else if (request.method === "GET" && /^\/v1\/admin\/licenses\/[^/]+\/machine-backups$/.test(url.pathname))
         response = await machineBackupList(request, env, requireAdmin, url.pathname.split("/")[4]);
+      else if (request.method === "GET" && url.pathname === "/v1/admin/machine-backups")
+        response = await machineBackupList(request, env, requireAdmin, null);
       else if (request.method === "GET" && /^\/v1\/admin\/machine-backups\/[^/]+$/.test(url.pathname))
         response = await machineBackupFile(request, env, requireAdmin, url.pathname.split("/")[4]);
       else if (request.method === "POST" && url.pathname === "/v1/unfold/case")
@@ -434,7 +436,6 @@ async function deleteLicense(request, env, licenseId) {
     env.DB.prepare("DELETE FROM activations WHERE license_id = ?").bind(licenseId),
     env.DB.prepare("DELETE FROM audit_log WHERE license_id = ?").bind(licenseId),
     env.DB.prepare("DELETE FROM machine_copy_approvals WHERE license_id = ?").bind(licenseId),
-    ...machineBackupDeleteStatements(env, licenseId),
     env.DB.prepare("DELETE FROM licenses WHERE id = ?").bind(licenseId)
   ]);
   return json({ ok: true });

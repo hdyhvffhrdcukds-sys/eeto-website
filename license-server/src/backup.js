@@ -4,6 +4,7 @@
 //  - 관리자: 업체별 백업 목록을 보고(/admin/licenses/:id/machine-backups) 하나를 설정 파일 그대로 받는다(/admin/machine-backups/:id).
 //    서버는 둔 그대로(gzip + base64) 돌려주고 관리 화면이 풀어서 파일로 내려 준다(서버의 계산 시간이 짧다).
 //    받은 파일은 미라클의 '설정 받아오기'로 불러온다.
+//  - 업체(라이선스)를 지워도 백업은 남긴다(사장님 지시 2026-12-08 "남겨 두기"). 지운 업체의 백업은 /admin/machine-backups 목록에 보인다.
 //  - D1은 라이선스와 같은 무료 데이터베이스라 PC마다 최근 KEEP_PER_PC개만 남긴다.
 import { findActivation } from "./sketch.js";
 
@@ -47,8 +48,8 @@ export async function machineBackup(request, env) {
   // 조각을 먼저 넣고 목록 줄을 마지막에 넣는다: 도중에 끊겨도 목록에는 온전한 백업만 보인다.
   for (let seq = 0, at0 = 0; at0 < data.length; seq++, at0 += CHUNK_CHARS)
     statements.push(env.DB.prepare("INSERT INTO machine_backup_chunks (backup_id, seq, data) VALUES (?, ?, ?)").bind(id, seq, data.slice(at0, at0 + CHUNK_CHARS)));
-  statements.push(env.DB.prepare(`INSERT INTO machine_backups (id, license_id, activation_id, device_hash, device_label, app_version, machines, bytes, stored_chars, sha256, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, activation.license_id, activation.id, activation.device_hash, label, text(body.appVersion, 40), machines.join(", "), bytes, data.length, hash, at));
+  statements.push(env.DB.prepare(`INSERT INTO machine_backups (id, license_id, customer_name, activation_id, device_hash, device_label, app_version, machines, bytes, stored_chars, sha256, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, activation.license_id, activation.customer_name ?? "", activation.id, activation.device_hash, label, text(body.appVersion, 40), machines.join(", "), bytes, data.length, hash, at));
   // 이 PC의 오래된 백업을 지운다(최근 KEEP_PER_PC개만 남긴다).
   const old = `SELECT id FROM machine_backups WHERE license_id = ? AND device_hash = ? ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ${KEEP_PER_PC}`;
   statements.push(env.DB.prepare(`DELETE FROM machine_backup_chunks WHERE backup_id IN (${old})`).bind(activation.license_id, activation.device_hash));
@@ -57,31 +58,25 @@ export async function machineBackup(request, env) {
   return json({ ok: true, id });
 }
 
-/** 관리자: 한 업체의 백업 목록(새것부터). */
+/** 관리자: 한 업체의 백업 목록(새것부터). licenseId가 없으면 지운 업체의 백업 목록. */
 export async function machineBackupList(request, env, requireAdmin, licenseId) {
   await requireAdmin(request, env);
-  const rows = await env.DB.prepare(`SELECT id, device_label, app_version, machines, bytes, created_at FROM machine_backups
-      WHERE license_id = ? ORDER BY created_at DESC, id DESC LIMIT 200`).bind(licenseId).all();
-  return json({ ok: true, backups: rows.results.map(r => ({ id: r.id, deviceLabel: r.device_label ?? "", appVersion: r.app_version ?? "",
+  const columns = "id, customer_name, device_label, app_version, machines, bytes, created_at";
+  const rows = licenseId
+    ? await env.DB.prepare(`SELECT ${columns} FROM machine_backups WHERE license_id = ? ORDER BY created_at DESC, id DESC LIMIT 200`).bind(licenseId).all()
+    : await env.DB.prepare(`SELECT ${columns} FROM machine_backups WHERE license_id NOT IN (SELECT id FROM licenses) ORDER BY created_at DESC, id DESC LIMIT 200`).all();
+  return json({ ok: true, backups: rows.results.map(r => ({ id: r.id, customer: r.customer_name ?? "", deviceLabel: r.device_label ?? "", appVersion: r.app_version ?? "",
     machines: r.machines ?? "", bytes: r.bytes, createdAt: r.created_at })) });
 }
 
 /** 관리자: 백업 하나. data는 설정 파일(.set)을 gzip으로 줄여 base64로 적은 것이다(관리 화면이 풀어 파일로 내려 준다). */
 export async function machineBackupFile(request, env, requireAdmin, backupId) {
   await requireAdmin(request, env);
-  const row = await env.DB.prepare(`SELECT b.id, b.device_label, b.created_at, COALESCE(l.customer_name, '') AS customer
+  const row = await env.DB.prepare(`SELECT b.id, b.device_label, b.created_at, COALESCE(l.customer_name, b.customer_name, '') AS customer
       FROM machine_backups b LEFT JOIN licenses l ON l.id = b.license_id WHERE b.id = ?`).bind(backupId).first();
   if (!row) return fail(404, "backup_missing", "그런 백업이 없습니다.");
   const chunks = await env.DB.prepare("SELECT data FROM machine_backup_chunks WHERE backup_id = ? ORDER BY seq").bind(backupId).all();
   if (!chunks.results.length) return fail(410, "backup_gone", "백업 파일이 지워졌습니다.");
   const stamp = row.created_at.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   return json({ ok: true, name: `${safeName(row.customer)}-${safeName(row.device_label || "PC")}-${stamp}.set`, data: chunks.results.map(c => c.data).join("") });
-}
-
-/** 업체(라이선스)를 지울 때 그 업체의 백업도 지운다. */
-export function machineBackupDeleteStatements(env, licenseId) {
-  return [
-    env.DB.prepare("DELETE FROM machine_backup_chunks WHERE backup_id IN (SELECT id FROM machine_backups WHERE license_id = ?)").bind(licenseId),
-    env.DB.prepare("DELETE FROM machine_backups WHERE license_id = ?").bind(licenseId)
-  ];
 }

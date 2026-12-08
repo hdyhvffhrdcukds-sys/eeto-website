@@ -4,6 +4,7 @@
 CREATE TABLE IF NOT EXISTS machine_backups (
   id TEXT PRIMARY KEY,
   license_id TEXT NOT NULL,
+  customer_name TEXT,                -- 올릴 때의 업체 이름: 업체(라이선스)를 지워도 백업은 남기므로 누구 것인지 알 수 있게 적어 둔다
   activation_id TEXT NOT NULL,
   device_hash TEXT NOT NULL,         -- 기기 지문: PC를 다시 등록해도 같은 PC로 본다
   device_label TEXT,
