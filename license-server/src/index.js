@@ -27,6 +27,7 @@ const ADMIN_CODE_TTL_MS = 5 * 60_000;
 const ADMIN_CODE_MAX_TRIES = 5;
 const ADMIN_FREE_FAILURES = 5;                   // 이 횟수부터 잠근다(1분, 2분, 4분 … 최대 1시간).
 const MACHINE_COPY_MS = 3_600_000;               // 기계 복사 승인은 1시간 동안 유효하다.
+const SESSION_EXPIRY_BEATS = 3;                  // 주기 확인이 이 횟수만큼 연달아 없으면 사용권을 푼다.
 function requireSession(body) {
   if (body.protocolVersion !== 2) throw new HttpError(426, "client_update_required", "동시 사용 인증을 지원하는 최신 미라클로 업데이트해 주세요.");
   return requiredString(body.sessionId, "sessionId", 128);
@@ -156,6 +157,7 @@ async function activate(request, env) {
 
   const token = randomToken();
   const tokenHash = await sha256(token);
+  await expireSilentSessions(env, now);
   // Registration is not a concurrent usage slot.
   const result = await env.DB.prepare(`INSERT INTO activations
       (id, license_id, device_hash, device_label, token_hash, activated_at, last_seen_at)
@@ -168,7 +170,7 @@ async function activate(request, env) {
     .bind(crypto.randomUUID(), deviceHash, deviceLabel, tokenHash, now, now, license.id, now).run();
   if (!result.meta.changes) return error(409, "device_in_use", "이 PC의 미라클이 이미 사용 중이거나 라이선스를 사용할 수 없습니다. 기존 프로그램을 종료하거나 관리자에게 사용 해제를 요청하세요.");
   return check(new Request(request.url, {method:"POST", headers:{"content-type":"application/json"},
-    body:JSON.stringify({activationToken:token,deviceId,sessionId,protocolVersion:2,purpose:"startup"})}), env);
+    body:JSON.stringify({activationToken:token,deviceId,sessionId,protocolVersion:2,purpose:"startup",heartbeat:body.heartbeat===true})}), env);
 }
 
 async function check(request, env) {
@@ -188,15 +190,29 @@ async function check(request, env) {
 
   const now = isoNow();
   const sessionHash = await sha256(sessionId);
-  if (body.purpose === "nc-export") {
-    const session=await env.DB.prepare("SELECT activation_id FROM license_sessions WHERE session_hash=? AND activation_id=? AND released_at IS NULL")
-      .bind(sessionHash,activation.id).first();
-    if (!session) return error(403,"session_released","이 PC의 사용권이 해제되었습니다. 작업을 저장한 뒤 미라클을 다시 실행하세요. NC는 내보내지 않았습니다.");
+  await expireSilentSessions(env, now);
+  if (body.purpose === "nc-export" || body.purpose === "heartbeat") {
+    // 주기 확인(heartbeat)만 last_seen_at을 적는다. 예전 프로그램은 보내지 않으므로 NULL로 남아 만료되지 않는다.
+    const live = body.purpose === "heartbeat"
+      ? (await env.DB.prepare("UPDATE license_sessions SET last_seen_at=? WHERE session_hash=? AND activation_id=? AND released_at IS NULL")
+          .bind(now,sessionHash,activation.id).run()).meta.changes
+      : await env.DB.prepare("SELECT activation_id FROM license_sessions WHERE session_hash=? AND activation_id=? AND released_at IS NULL")
+          .bind(sessionHash,activation.id).first();
+    // 주기 확인이 끊겨 풀린 세션은 자리가 남아 있으면 되살린다. 종료했거나 관리자가 해제한 세션(expired=0)은 되살리지 않는다.
+    const revived = live || (await env.DB.prepare(`UPDATE license_sessions SET released_at=NULL, expired=0, last_seen_at=?
+      WHERE session_hash=? AND activation_id=? AND expired=1
+        AND (EXISTS(SELECT 1 FROM license_sessions s WHERE s.activation_id=? AND s.released_at IS NULL)
+          OR (SELECT COUNT(DISTINCT s.activation_id) FROM license_sessions s
+            JOIN activations other ON other.id=s.activation_id
+            WHERE other.license_id=? AND other.revoked_at IS NULL AND s.released_at IS NULL)
+            < (SELECT max_devices FROM licenses WHERE id=?))`)
+      .bind(now,sessionHash,activation.id,activation.id,activation.license_id,activation.license_id).run()).meta.changes;
+    if (!revived) return error(403,"session_released","이 PC의 사용권이 해제되었습니다. 작업을 저장한 뒤 미라클을 다시 실행하세요. NC는 내보내지 않았습니다.");
   } else if (body.purpose === "startup") {
-    // No timer/expiry: a silent PC may still be working. Only exit or an explicit
-    // administrator release returns the slot. Tombstones fence stale NC requests.
-    const acquired = await env.DB.prepare(`INSERT INTO license_sessions(session_hash,activation_id,created_at)
-      SELECT ?, a.id, ? FROM activations a JOIN licenses l ON l.id=a.license_id
+    // 정상 종료, 관리자 해제, 주기 확인 끊김(expireSilentSessions)만 자리를 돌려준다. Tombstones fence stale NC requests.
+    // heartbeat:true로 시작한 프로그램만 last_seen_at을 받는다(첫 주기 확인 전에 꺼져도 만료되게).
+    const acquired = await env.DB.prepare(`INSERT INTO license_sessions(session_hash,activation_id,created_at,last_seen_at)
+      SELECT ?, a.id, ?, ? FROM activations a JOIN licenses l ON l.id=a.license_id
       WHERE a.id=? AND a.token_hash=? AND a.revoked_at IS NULL AND l.enabled=1
         AND (l.expires_at IS NULL OR l.expires_at>?)
         AND (EXISTS(SELECT 1 FROM license_sessions s WHERE s.activation_id=a.id AND s.released_at IS NULL)
@@ -205,7 +221,7 @@ async function check(request, env) {
             WHERE other.license_id=l.id AND other.revoked_at IS NULL AND s.released_at IS NULL) < l.max_devices)
       ON CONFLICT(session_hash) DO UPDATE SET session_hash=excluded.session_hash
         WHERE license_sessions.activation_id=excluded.activation_id AND license_sessions.released_at IS NULL`)
-      .bind(sessionHash, now, activation.id, tokenHash, now).run();
+      .bind(sessionHash, now, body.heartbeat===true ? now : null, activation.id, tokenHash, now).run();
     if (!acquired.meta.changes)
       return error(409, "concurrent_limit", "다른 PC에서 미라클을 사용 중입니다. 허용된 동시 사용 대수를 모두 사용 중이므로 해당 PC에서 종료한 뒤 다시 실행하세요. 비정상 종료한 경우 관리자에게 사용 해제를 요청하세요.");
   } else return error(400,"invalid_purpose","인증 요청 종류를 확인하세요.");
@@ -218,7 +234,7 @@ async function releaseSession(request, env) {
   const sessionHash=await sha256(requireSession(body));
   const tokenHash=await sha256(requiredString(body.activationToken,"activationToken",256));
   const deviceHash=await sha256(requiredString(body.deviceId,"deviceId",256));
-  await env.DB.prepare(`UPDATE license_sessions SET released_at=? WHERE session_hash=? AND activation_id IN
+  await env.DB.prepare(`UPDATE license_sessions SET released_at=?, expired=0 WHERE session_hash=? AND activation_id IN
     (SELECT id FROM activations WHERE token_hash=? AND device_hash=?)`).bind(isoNow(),sessionHash,tokenHash,deviceHash).run();
   return json({ok:true});
 }
@@ -320,6 +336,7 @@ async function machineCopy(request, env) {
 
 async function listSessions(request, env, licenseId) {
   await requireAdmin(request,env);
+  await expireSilentSessions(env, isoNow());
   const rows=await env.DB.prepare(`SELECT a.id AS activation_id,a.device_label,MIN(s.created_at) AS started_at
     FROM activations a JOIN license_sessions s ON s.activation_id=a.id
     WHERE a.license_id=? AND a.revoked_at IS NULL AND s.released_at IS NULL GROUP BY a.id`).bind(licenseId).all();
@@ -361,6 +378,7 @@ async function createLicense(request, env) {
 
 async function listLicenses(request, env) {
   await requireAdmin(request, env);
+  await expireSilentSessions(env, isoNow());
   const results = await env.DB.prepare(`SELECT l.id, l.key_value, l.key_suffix, l.customer_name, l.max_devices, l.expires_at, l.enabled,
       l.features_json, l.created_at, l.updated_at,
       COUNT(DISTINCT CASE WHEN a.revoked_at IS NULL AND s.released_at IS NULL AND s.session_hash IS NOT NULL THEN a.id END) AS active_devices,
@@ -413,6 +431,7 @@ async function updateLicense(request, env, licenseId) {
   const body = await readJson(request);
   const expiresAt = optionalDate(body.expiresAt);
   const maxDevices = integer(body.maxDevices, "maxDevices", 1, 50);
+  await expireSilentSessions(env, isoNow());
   // Do not evict arbitrary PCs. This condition is atomic with the limit update.
   const result = await env.DB.prepare(`UPDATE licenses SET expires_at = ?, max_devices = ?, updated_at = ?
       WHERE id = ? AND (SELECT COUNT(DISTINCT a.id) FROM activations a JOIN license_sessions s ON s.activation_id=a.id
@@ -451,6 +470,7 @@ function leaseResponse(license, activationToken, now, env) {
     features: JSON.parse(license.features_json),
     licenseExpiresAt: license.expires_at ?? null,
     checkUntil: until.toISOString(),
+    heartbeatSeconds: heartbeatSeconds(env),
     serverTime: now
   };
 }
@@ -648,6 +668,13 @@ function integer(value, name, min, max) { if (!Number.isInteger(value) || value 
 function optionalDate(value) { if (value == null || value === "") return null; const date = new Date(value); if (Number.isNaN(date.getTime())) throw new HttpError(400, "invalid_expiresAt", "만료일이 올바르지 않습니다."); return date.toISOString(); }
 function isExpired(value) { return value && new Date(value).getTime() < Date.now(); }
 function leaseDays(env) { const days = Number(env.LEASE_DAYS ?? 7); return Number.isInteger(days) && days >= 1 && days <= 30 ? days : 7; }
+// 주기 확인 간격(초). 프로그램은 응답의 heartbeatSeconds를 따른다. 만료는 이 간격의 SESSION_EXPIRY_BEATS배.
+function heartbeatSeconds(env) { const seconds = Number(env.SESSION_HEARTBEAT_SECONDS ?? 300); return Number.isInteger(seconds) && seconds >= 60 && seconds <= 3600 ? seconds : 300; }
+// 주기 확인을 보내던 세션이 조용해지면 사용권을 푼다(PC 전원 차단·강제 종료·인터넷 끊김). last_seen_at이 NULL인 예전 프로그램 세션은 건드리지 않는다.
+async function expireSilentSessions(env, now) {
+  const cutoff = new Date(new Date(now).getTime() - SESSION_EXPIRY_BEATS * heartbeatSeconds(env) * 1000).toISOString();
+  await env.DB.prepare("UPDATE license_sessions SET released_at=?, expired=1 WHERE released_at IS NULL AND last_seen_at < ?").bind(now, cutoff).run();
+}
 function isoNow() { return new Date().toISOString(); }
 function randomToken() { const bytes = new Uint8Array(32); crypto.getRandomValues(bytes); return base64Url(bytes); }
 function createLicenseKey() { const bytes = new Uint8Array(15); crypto.getRandomValues(bytes); return `${LICENSE_KEY_PREFIX}-${base64Url(bytes).toUpperCase().replaceAll("_", "X").replaceAll("-", "Y").slice(0, 5)}-${base64Url(bytes).toUpperCase().replaceAll("_", "X").replaceAll("-", "Y").slice(5, 10)}-${base64Url(bytes).toUpperCase().replaceAll("_", "X").replaceAll("-", "Y").slice(10, 15)}`; }

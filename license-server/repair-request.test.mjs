@@ -6,7 +6,7 @@ import worker from './src/index.js';
 import { safeFileName } from './src/repair.js';
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-for (const name of ['0004-concurrent-sessions', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads', '0009-sketch-queue', '0010-repair-requests'])
+for (const name of ['0004-concurrent-sessions', '0013-session-heartbeat', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads', '0009-sketch-queue', '0010-repair-requests'])
   db.exec(readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8'));
 db.exec('ALTER TABLE licenses ADD COLUMN key_value TEXT; CREATE TABLE admin_credentials(id INTEGER PRIMARY KEY, key_hash TEXT, bootstrap_hash TEXT)');
 const env = { ADMIN_API_KEY:'isolated-test-only', REPAIR_DAILY_LIMIT:'3', DB:{

@@ -86,15 +86,21 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 실행 시: 저장된 활성화 토큰으로 POST /v1/check, purpose=startup. 최초 키 입력은 /v1/activate.
 - NC 내보내기 직전: POST /v1/check, purpose=nc-export. 사용권을 새로 획득하지 않고 현재 세션만 확인합니다.
 - 정상 종료: POST /v1/release로 해당 프로세스 사용권만 반환합니다. 추가 인증 요청이 아닙니다.
-- 주기 조회/자동 만료/오프라인 유예는 없습니다. 응답 checkUntil은 캐시 인증에 사용하지 않습니다.
+- 주기 확인(2026-12-12): 실행 중인 프로그램은 응답의 `heartbeatSeconds`(기본 300초 = 5분, `wrangler.toml`의 `SESSION_HEARTBEAT_SECONDS`로 60~3600초) 간격으로 POST /v1/check, purpose=heartbeat를 보냅니다. 사용권을 새로 획득하지 않고 현재 세션의 마지막 확인 시각(`license_sessions.last_seen_at`)만 고칩니다.
+- 자동 만료: 주기 확인이 간격의 3배(기본 15분) 동안 없으면 서버가 그 세션을 스스로 풉니다(`expired=1`). PC 전원 차단·강제 종료·인터넷 끊김 뒤 남은 ‘사용 중’이 이렇게 풀립니다. 만료는 요청이 들어올 때(시작·확인·관리자 목록) 계산합니다.
+- 되살리기: 만료된 프로그램이 다시 연결되어 주기 확인이나 NC 내보내기 확인을 보내면, 자리가 남아 있을 때 같은 세션을 되살립니다. 그 사이 다른 PC가 자리를 썼으면 `session_released`(403)로 거절하고, 그 PC가 종료한 뒤의 다음 확인에서 되살아납니다. 정상 종료했거나 관리자가 해제한 세션은 되살리지 않습니다.
+- 주기 확인이 실패해도(인터넷 끊김 포함) 작업 중인 프로그램은 막지 않습니다. 막는 곳은 지금처럼 NC 내보내기 확인뿐입니다.
+- 예전 프로그램 보호: 만료는 `heartbeat: true`로 시작했거나 주기 확인을 한 번이라도 보낸 세션(`last_seen_at`이 있는 세션)에만 적용합니다. 주기 확인을 보내지 않는 예전 프로그램의 세션은 지금처럼 만료되지 않습니다.
+- 오프라인 유예는 없습니다. 응답 checkUntil은 캐시 인증에 사용하지 않습니다.
 - 같은 PC의 여러 프로세스는 1대이며, 마지막 프로세스가 종료되어야 다른 PC에 자리가 납니다.
-- 비정상 종료/종료 시 통신 실패는 관리자 화면의 ‘사용 중 PC / 해제’에서 해당 PC를 명시적으로 해제합니다.
+- 비정상 종료/종료 시 통신 실패는 주기 확인이 끊긴 지 15분 뒤 저절로 풀립니다. 바로 풀어야 하거나 예전 프로그램이면 관리자 화면의 ‘사용 중 PC / 해제’에서 해당 PC를 명시적으로 해제합니다.
 - 해제된 프로세스는 다음 NC 내보내기가 거부됩니다. WS 저장 후 재실행하여 새 세션을 획득해야 합니다.
 - 중지/만료/PC 인증 해제는 영구락보다 우선합니다. 작업 중인 프로그램은 다음 NC 내보내기에 반영됩니다.
 - 관리 API: GET /v1/admin/licenses/{id}/sessions, POST /v1/admin/licenses/{id}/release-device (activationId).
 - 0004-concurrent-sessions.sql을 적용한 서버와 v2 클라이언트를 함께 배포해야 합니다. 구형 클라이언트 요청은 426으로 업데이트를 안내합니다. 구형 오프라인 실행 파일 자체를 원격 변경할 수 없으므로 모든 PC에 새 버전을 설치해야 합니다.
+- 주기 확인 배포 순서: ① `0013-session-heartbeat.sql` 적용(칸만 덧붙이므로 예전 서버 코드 그대로 동작) ② Worker 배포 ③ 주기 확인을 보내는 미라클 배포. 새 미라클이 예전 서버를 만나면 주기 확인만 거절(400)되고 사용권에는 영향이 없습니다.
 - 관리 화면을 고칠 때: `admin-page.source.txt`를 고치고 `node build-admin-page.mjs`를 실행합니다(`src/admin-page.js`가 다시 만들어집니다).
-- 테스트: Node.js 24에서 각 *.test.mjs 실행. admin-login.test.mjs는 2단계 인증·잠금·접속지 제한·기록을 봅니다(텔레그램은 가짜). device-limit.test.mjs는 메모리 SQLite와 실제 Worker 라우트를 사용하며 운영 고객 데이터에 접근하지 않습니다.
+- 테스트: Node.js 24에서 각 *.test.mjs 실행. admin-login.test.mjs는 2단계 인증·잠금·접속지 제한·기록을 봅니다(텔레그램은 가짜). device-limit.test.mjs(동시 사용)와 session-heartbeat.test.mjs(주기 확인·자동 만료·되살리기·예전 프로그램 보호)는 메모리 SQLite와 실제 Worker 라우트를 사용하며 운영 고객 데이터에 접근하지 않습니다.
 
 ## 조수 기록 모으기 (2026-12-02)
 
