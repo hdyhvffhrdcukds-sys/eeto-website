@@ -86,7 +86,7 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 - 실행 시: 저장된 활성화 토큰으로 POST /v1/check, purpose=startup. 최초 키 입력은 /v1/activate.
 - NC 내보내기 직전: POST /v1/check, purpose=nc-export. 사용권을 새로 획득하지 않고 현재 세션만 확인합니다.
 - 정상 종료: POST /v1/release로 해당 프로세스 사용권만 반환합니다. 추가 인증 요청이 아닙니다.
-- 주기 확인(2026-12-12): 실행 중인 프로그램은 응답의 `heartbeatSeconds`(기본 300초 = 5분, `wrangler.toml`의 `SESSION_HEARTBEAT_SECONDS`로 60~3600초) 간격으로 POST /v1/check, purpose=heartbeat를 보냅니다. 사용권을 새로 획득하지 않고 현재 세션의 마지막 확인 시각(`license_sessions.last_seen_at`)만 고칩니다.
+- 주기 확인(2026-12-12, 사장님 확정 "5분·15분"): 실행 중인 프로그램은 응답의 `heartbeatSeconds`(기본 300초 = 5분, `wrangler.toml`의 `SESSION_HEARTBEAT_SECONDS`로 60~3600초) 간격으로 POST /v1/check, purpose=heartbeat를 보냅니다. 사용권을 새로 획득하지 않고 현재 세션의 마지막 확인 시각(`license_sessions.last_seen_at`)만 고칩니다.
 - 자동 만료: 주기 확인이 간격의 3배(기본 15분) 동안 없으면 서버가 그 세션을 스스로 풉니다(`expired=1`). PC 전원 차단·강제 종료·인터넷 끊김 뒤 남은 ‘사용 중’이 이렇게 풀립니다. 만료는 요청이 들어올 때(시작·확인·관리자 목록) 계산합니다.
 - 되살리기: 만료된 프로그램이 다시 연결되어 주기 확인이나 NC 내보내기 확인을 보내면, 자리가 남아 있을 때 같은 세션을 되살립니다. 그 사이 다른 PC가 자리를 썼으면 `session_released`(403)로 거절하고, 그 PC가 종료한 뒤의 다음 확인에서 되살아납니다. 정상 종료했거나 관리자가 해제한 세션은 되살리지 않습니다.
 - 주기 확인이 실패해도(인터넷 끊김 포함) 작업 중인 프로그램은 막지 않습니다. 막는 곳은 지금처럼 NC 내보내기 확인뿐입니다.
