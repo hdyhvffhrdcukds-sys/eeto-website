@@ -16,6 +16,7 @@ import ADMIN_PAGE from "./admin-page.js";
 import { sketchRead, sketchUsage, sketchResult, sketchOperatorRegister, sketchQueue, sketchJob, sketchAnswer } from "./sketch.js";
 import { repairRequest, repairStatus, repairSeen, repairQueue, repairFile, repairUpdate } from "./repair.js";
 import { unfoldCase, unfoldCollect, unfoldCollected } from "./unfold.js";
+import { unfoldSection } from "./unfold-section.js";
 import { machineBackup, machineBackupList, machineBackupFile } from "./backup.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
@@ -83,6 +84,8 @@ export default {
         response = await machineBackupList(request, env, requireAdmin, null);
       else if (request.method === "GET" && /^\/v1\/admin\/machine-backups\/[^/]+$/.test(url.pathname))
         response = await machineBackupFile(request, env, requireAdmin, url.pathname.split("/")[4]);
+      else if (request.method === "POST" && url.pathname === "/v1/unfold/section")
+        response = await unfoldSection(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/unfold/case")
         response = await unfoldCase(request, env);
       else if (request.method === "POST" && url.pathname === "/v1/unfold/collect")
