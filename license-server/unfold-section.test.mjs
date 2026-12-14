@@ -6,7 +6,7 @@ import worker from './src/index.js';
 import { unfoldSection, validSection, sectionRequestBody } from './src/unfold-section.js';
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-for (const name of ['0004-concurrent-sessions', '0013-session-heartbeat', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads', '0009-sketch-queue', '0010-repair-requests', '0011-unfold-cases'])
+for (const name of ['0004-concurrent-sessions', '0013-session-heartbeat', '0005-admin-second-factor', '0006-assistant-log', '0007-machine-copy-approval', '0008-sketch-reads', '0009-sketch-queue', '0014-section-queue', '0010-repair-requests', '0011-unfold-cases'])
   db.exec(readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8'));
 db.exec('ALTER TABLE licenses ADD COLUMN key_value TEXT; CREATE TABLE admin_credentials(id INTEGER PRIMARY KEY, key_hash TEXT, bootstrap_hash TEXT)');
 const env = { ADMIN_API_KEY:'isolated-test-only', DB:{
@@ -80,5 +80,30 @@ await test('the daily AI limit is shared with sketch reading', async()=>{
 await test('the route is wired in the worker', async()=>{
   const r=await request('unfold/section',{activationToken:'nope',deviceId:'nope',lines});
   assert.equal(r.status,403);
+});
+await test("owner PC (owner's account): the section waits in the queue, the owner PC reads it, the customer gets it; photos never see it", async()=>{
+  const owner=await pc('section-owner','owner-pc'), customer=await pc('section-customer','cust-pc');
+  assert.equal((await owner.call('admin/sketch/operator',{},true)).status,200);
+  let called=false;
+  const sent=await call({activationToken:customer.token,deviceId:customer.deviceId,lines,texts:['370']},async()=>{called=true;});
+  assert.equal(sent.status,202); assert.equal(called,false,'the server key is not used when the owner PC is set'); const jobId=sent.body.jobId;
+  assert.equal((await customer.call('unfold/section/result',{jobId})).body.status,'waiting');
+  assert.equal((await customer.call('unfold/section/queue')).status,403,'only the owner PC sees the queue');
+  assert.equal((await owner.call('sketch/queue')).body.jobs.length,0,'photo queue does not list sections');
+  assert.equal((await owner.call('sketch/job',{jobId})).status,409,'photo reader cannot take a section');
+  const queue=await owner.call('unfold/section/queue'); assert.deepEqual(queue.body.jobs.map(j=>j.id),[jobId]); assert.equal(queue.body.jobs[0].customer,'section-customer');
+  const job=await owner.call('unfold/section/job',{jobId}); assert.equal(job.status,200);
+  assert.ok(job.body.prompt.includes('line 0 0 0 370') && job.body.prompt.includes('centre line')); assert.equal(job.body.schema.type,'object');
+  assert.equal((await owner.call('unfold/section/job',{jobId})).status,409,'taken once');
+  const section=JSON.parse(goodAnswer.content[0].text);
+  assert.equal((await owner.call('unfold/section/answer',{jobId,section})).status,200);
+  const done=await customer.call('unfold/section/result',{jobId}); assert.equal(done.body.status,'done'); assert.equal(done.body.section.length,637);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sketch_job_chunks WHERE job_id=?').get(jobId).n,0,'lines are deleted once answered');
+  const other=await pc('section-other','other-pc'); assert.equal((await other.call('unfold/section/result',{jobId})).status,404,'another PC cannot read it');
+  const second=await call({activationToken:customer.token,deviceId:customer.deviceId,lines},async()=>{});
+  await owner.call('unfold/section/job',{jobId:second.body.jobId});
+  assert.equal((await owner.call('unfold/section/answer',{jobId:second.body.jobId,section:{found:false,midline:[],thickness:0,innerRadius:0,length:0,note:'no section'}})).status,200);
+  const failed=await customer.call('unfold/section/result',{jobId:second.body.jobId}); assert.equal(failed.body.status,'failed'); assert.ok(failed.body.message.includes('no section'));
+  db.exec('DELETE FROM sketch_operators');
 });
 db.close(); if(failures.length){console.error(failures.length+' failed');process.exitCode=1;} else console.log('unfold-section: all passed');

@@ -143,5 +143,6 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 미라클 도면전개의 'AI로 단면 잇기'가 고른 영역의 선 좌표·글자를 보내면, 서버가 사장님 키(`ANTHROPIC_API_KEY`)로 AI에게 판 두께 가운데 선을 읽혀 돌려줍니다(`src/unfold-section.js`).
 - 주소: `POST /v1/unfold/section` — `activationToken`, `deviceId`, `lines`(line/arc/circle, 4,000개까지), `texts`. 활성화된 PC만 씁니다.
 - 보낸 선·글자는 서버에 남기지 않습니다. 하루 한도는 그린 도면 사진 읽기와 함께 씁니다(`sketch_reads`, `SKETCH_DAILY_LIMIT`).
-- AI 키가 없으면 503 `section_not_ready`(미라클은 '준비되지 않았다'고 안내). 사장님 PC 확인함으로 보내는 길은 아직 없습니다.
+- 사장님 PC(그린 도면 확인 PC)가 지정돼 있으면 서버 키보다 먼저 그 PC의 Claude(사장님 Max 계정)가 읽습니다(2026-12-14 사장님 지시 "내 계정"). 단면은 `sketch_jobs`(`kind='section'`, `migrations/0014-section-queue.sql`)에 넣고 202(작업 번호)를 줍니다. 고객 PC: `POST /v1/unfold/section/result`. 사장님 PC: `/v1/unfold/section/queue`, `/job`(AI에게 줄 글·응답 모양), `/answer`. 답을 받으면 선·글자 조각은 지웁니다.
+- 확인 PC도 AI 키도 없으면 503 `section_not_ready`.
 - 테스트: `node unfold-section.test.mjs`(AI는 가짜).
