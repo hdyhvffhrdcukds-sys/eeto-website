@@ -7,6 +7,7 @@ import worker from './src/index.js';
 function database() {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+db.exec(readFileSync(new URL('./migrations/0015-device-key.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0004-concurrent-sessions.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0013-session-heartbeat.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0005-admin-second-factor.sql', import.meta.url), 'utf8'));

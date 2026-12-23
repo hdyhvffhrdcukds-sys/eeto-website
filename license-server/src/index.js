@@ -132,6 +132,8 @@ export default {
         response = await releaseDevice(request, env, url.pathname.split("/")[4]);
       else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/revoke$/.test(url.pathname))
         response = await revokeActivation(request, env, url.pathname.split("/")[4]);
+      else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/restore$/.test(url.pathname))
+        response = await restoreActivation(request, env, url.pathname.split("/")[4]);
       else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/status$/.test(url.pathname))
         response = await setLicenseStatus(request, env, url.pathname.split("/")[4]);
       else if (request.method === "POST" && /^\/v1\/admin\/licenses\/[^/]+\/update$/.test(url.pathname))
@@ -158,6 +160,7 @@ async function activate(request, env) {
   const deviceLabel = requiredString(body.deviceLabel ?? "MIRACLE PC", "deviceLabel", 100);
   const keyHash = await sha256(licenseKey);
   const deviceHash = await sha256(deviceId);
+  const deviceKey = await deviceKeyHash(body);
   const now = isoNow();
   const license = await env.DB.prepare(
     "SELECT id, customer_name, max_devices, expires_at, enabled, features_json FROM licenses WHERE key_hash = ?"
@@ -166,22 +169,32 @@ async function activate(request, env) {
   if (!license || !license.enabled || isExpired(license.expires_at))
     return error(403, "license_unavailable", "사용할 수 없는 라이선스입니다.");
 
+  // 관리자가 막은 PC는 키를 다시 넣어도 살아나지 않는다(2026-12-23). 풀려면 관리자가 restore를 부른다.
+  if (await env.DB.prepare("SELECT 1 FROM activations WHERE license_id = ? AND device_hash = ? AND revoked_at IS NOT NULL")
+      .bind(license.id, deviceHash).first())
+    return error(403, "device_revoked", "관리자가 이 PC의 사용을 막았습니다. 라이선스 관리자에게 연락해 주세요.");
+
   const token = randomToken();
   const tokenHash = await sha256(token);
   await expireSilentSessions(env, now);
   // Registration is not a concurrent usage slot.
   const result = await env.DB.prepare(`INSERT INTO activations
-      (id, license_id, device_hash, device_label, token_hash, activated_at, last_seen_at)
-      SELECT ?, l.id, ?, ?, ?, ?, ? FROM licenses l
+      (id, license_id, device_hash, device_label, token_hash, activated_at, last_seen_at, device_key)
+      SELECT ?, l.id, ?, ?, ?, ?, ?, ? FROM licenses l
       WHERE l.id = ? AND l.enabled = 1 AND (l.expires_at IS NULL OR l.expires_at > ?)
       ON CONFLICT(license_id, device_hash) DO UPDATE SET
         device_label = excluded.device_label, token_hash = excluded.token_hash,
-        last_seen_at = excluded.last_seen_at, revoked_at = NULL
-      WHERE NOT EXISTS (SELECT 1 FROM license_sessions s WHERE s.activation_id=activations.id AND s.released_at IS NULL)`)
-    .bind(crypto.randomUUID(), deviceHash, deviceLabel, tokenHash, now, now, license.id, now).run();
+        last_seen_at = excluded.last_seen_at, device_key = excluded.device_key
+      WHERE activations.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM license_sessions s WHERE s.activation_id=activations.id AND s.released_at IS NULL)`)
+    .bind(crypto.randomUUID(), deviceHash, deviceLabel, tokenHash, now, now, deviceKey, license.id, now).run();
   if (!result.meta.changes) return error(409, "device_in_use", "이 PC의 미라클이 이미 사용 중이거나 라이선스를 사용할 수 없습니다. 기존 프로그램을 종료하거나 관리자에게 사용 해제를 요청하세요.");
   return check(new Request(request.url, {method:"POST", headers:{"content-type":"application/json"},
-    body:JSON.stringify({activationToken:token,deviceId,sessionId,protocolVersion:2,purpose:"startup",heartbeat:body.heartbeat===true})}), env);
+    body:JSON.stringify({activationToken:token,deviceId,deviceKey:body.deviceKey,sessionId,protocolVersion:2,purpose:"startup",heartbeat:body.heartbeat===true})}), env);
+}
+
+// 프로그램이 보내는 PC 고유값(윈도우 설치 고유값의 해시). 없으면 null.
+async function deviceKeyHash(body) {
+  return body.deviceKey == null ? null : await sha256(requiredString(body.deviceKey, "deviceKey", 256));
 }
 
 async function check(request, env) {
@@ -191,13 +204,21 @@ async function check(request, env) {
   const deviceId = requiredString(body.deviceId, "deviceId", 256);
   const tokenHash = await sha256(activationToken);
   const deviceHash = await sha256(deviceId);
-  const activation = await env.DB.prepare(`SELECT a.id, a.license_id, a.device_hash, a.revoked_at,
+  const activation = await env.DB.prepare(`SELECT a.id, a.license_id, a.device_hash, a.revoked_at, a.device_key,
       l.customer_name, l.expires_at, l.enabled, l.features_json
       FROM activations a JOIN licenses l ON l.id = a.license_id WHERE a.token_hash = ?`)
     .bind(tokenHash).first();
 
   if (!activation || activation.revoked_at || activation.device_hash !== deviceHash || !activation.enabled || isExpired(activation.expires_at))
     return error(403, "activation_unavailable", "활성화가 유효하지 않습니다.");
+  // PC 이름만 같게 하고 license.json을 복사한 PC를 막는다(2026-12-23). 처음 고유값을 보낸 PC에 묶고, 그 뒤로는 같은 값만 받는다.
+  // 고유값을 보내지 않는 예전 프로그램은 아직 묶이지 않은 활성화에서만 그대로 통과한다.
+  const deviceKey = await deviceKeyHash(body);
+  if (activation.device_key && activation.device_key !== deviceKey)
+    return error(403, "device_mismatch", "이 활성화는 다른 PC에서 받은 것입니다. 이 PC에서 라이선스 키로 다시 활성화해 주세요.");
+  if (!activation.device_key && deviceKey &&
+      !(await env.DB.prepare("UPDATE activations SET device_key = ? WHERE id = ? AND device_key IS NULL").bind(deviceKey, activation.id).run()).meta.changes)
+    return error(403, "device_mismatch", "이 활성화는 다른 PC에서 받은 것입니다. 이 PC에서 라이선스 키로 다시 활성화해 주세요.");
 
   const now = isoNow();
   const sessionHash = await sha256(sessionId);
@@ -409,6 +430,18 @@ async function revokeActivation(request, env, licenseId) {
   await env.DB.prepare("UPDATE license_sessions SET released_at=? WHERE activation_id=? AND released_at IS NULL")
     .bind(isoNow(),activationId).run();
   await audit(env, licenseId, "revoke_activation", activationId);
+  return json({ ok: true });
+}
+
+// 막은 PC를 다시 쓰게 한다. 그 PC는 저장해 둔 활성화로 바로 다시 쓸 수 있다.
+async function restoreActivation(request, env, licenseId) {
+  await requireAdmin(request, env);
+  const body = await readJson(request);
+  const activationId = requiredString(body.activationId, "activationId", 64);
+  const result = await env.DB.prepare("UPDATE activations SET revoked_at = NULL WHERE id = ? AND license_id = ? AND revoked_at IS NOT NULL")
+    .bind(activationId, licenseId).run();
+  if (!result.meta.changes) return error(404, "activation_not_found", "막아 둔 활성화를 찾을 수 없습니다.");
+  await audit(env, licenseId, "restore_activation", activationId);
   return json({ ok: true });
 }
 

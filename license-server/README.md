@@ -79,6 +79,15 @@ Invoke-RestMethod -Method Post -Uri "https://license.example.workers.dev/v1/admi
 
 `GET /v1/admin/licenses`로 라이선스와 활성화 목록을 확인한 뒤, 해당 활성화 ID를 사용해 `POST /v1/admin/licenses/{licenseId}/revoke`를 호출합니다.
 
+막은 PC는 라이선스 키를 다시 넣어도 활성화되지 않습니다(`device_revoked`, 2026-12-23). 다시 쓰게 하려면 같은 활성화 ID로 `POST /v1/admin/licenses/{licenseId}/restore`를 호출합니다.
+
+### PC 고유값 (2026-12-23)
+
+- PC 이름만 같게 하고 `license.json`을 복사하면 한 자리로 여러 대를 쓸 수 있었습니다. 프로그램(1.0.411부터)은 `deviceKey`(윈도우 설치 고유값의 해시)를 `/v1/activate`와 `/v1/check`에 함께 보냅니다.
+- 서버는 처음 받은 값에 활성화를 묶고(`activations.device_key`), 그 뒤로 값이 다르거나 없는 요청은 `device_mismatch`(403)로 거절합니다. 그 PC는 라이선스 키로 다시 활성화해야 합니다.
+- 값을 보내지 않는 예전 프로그램은 아직 묶이지 않은 활성화에서 그대로 돕니다.
+- 표: `migrations/0015-device-key.sql`. 서버 코드를 올리기 전에 먼저 적용해야 합니다(코드가 이 칸을 읽으므로, 순서가 바뀌면 모든 PC의 확인이 실패합니다). 테스트: `node device-limit.test.mjs`.
+
 ## 프로그램 연결 규칙 (동시 사용 v2)
 
 - 허용 대수는 설치/등록 대수가 아니라 현재 사용 중인 PC 수입니다.

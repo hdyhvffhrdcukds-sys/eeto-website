@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import worker from './src/index.js';
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+db.exec(readFileSync(new URL('./migrations/0015-device-key.sql', import.meta.url), 'utf8'));
 db.exec(readFileSync(new URL('./migrations/0004-concurrent-sessions.sql', import.meta.url), 'utf8'));
 db.exec(readFileSync(new URL('./migrations/0013-session-heartbeat.sql', import.meta.url), 'utf8'));
 db.exec(readFileSync(new URL('./migrations/0005-admin-second-factor.sql', import.meta.url), 'utf8'));
@@ -111,11 +112,40 @@ await test('renewing key while already running cannot rotate working token',asyn
   const f=await fixture(1);const a=await f.activate('a');assert.equal((await f.activate('a','other')).status,409);
   assert.equal((await f.check('a',a.body.activationToken)).status,200);
 });
-await test('revoked device cannot export; re-registration needs a fresh session',async()=>{
+await test('revoked device cannot export or re-register with the key until the administrator restores it',async()=>{
   const f=await fixture(1);const a=await f.activate('a');const row=db.prepare('SELECT id FROM activations WHERE license_id=?').get(f.id);
   await request('admin/licenses/'+f.id+'/revoke',{activationId:row.id});
   assert.equal((await f.check('a',a.body.activationToken)).status,403);
   assert.equal(f.active(),0);
-  assert.equal((await f.activate('a','fresh-process')).status,200);
+  const blocked=await f.activate('a','fresh-process');
+  assert.equal(blocked.status,403);assert.equal(blocked.body.code,'device_revoked');
+  assert.equal((await f.activate('other-pc')).status,200,'another PC of the same customer still registers');
+  assert.equal((await request('admin/licenses/'+f.id+'/restore',{activationId:row.id})).status,200);
+  assert.equal((await request('admin/licenses/'+f.id+'/restore',{activationId:row.id})).status,404);
+  assert.equal((await f.check('a',a.body.activationToken,'a','startup')).status,409,'restored PC shares the one seat with other-pc');
+});
+// 2026-12-23: PC 이름만 같게 하고 license.json을 복사한 PC는 고유값이 달라 거절된다.
+await test('copied activation is refused on a PC with another device key',async()=>{
+  const f=await fixture(1);const a=await f.activate('same-name');const token=a.body.activationToken;
+  const start=(deviceKey,sessionId)=>request('check',{deviceId:'same-name',activationToken:token,sessionId:f.id+sessionId,protocolVersion:2,purpose:'startup',...(deviceKey?{deviceKey}:{})});
+  assert.equal((await start(null,'old-client')).status,200,'old program without a device key keeps working while unbound');
+  assert.equal((await start('guid-original','p1')).status,200,'first device key binds');
+  assert.equal((await start('guid-original','p2')).status,200,'same PC, second process');
+  const copy=await start('guid-copy','p3');assert.equal(copy.status,403);assert.equal(copy.body.code,'device_mismatch');
+  assert.equal((await start(null,'p4')).status,403,'a bound activation no longer accepts a request without the key');
+  assert.equal((await f.check('same-name',token,'p1')).status,403,'nc-export without the key is refused too');
+  assert.equal(f.active(),1);
+});
+await test('activation with a device key binds at once and re-activation moves it',async()=>{
+  const f=await fixture(1);
+  const act=(deviceKey,sessionId)=>request('activate',{licenseKey:f.licenseKey,deviceId:'same-name',deviceKey,sessionId:f.id+sessionId,protocolVersion:2});
+  const a=await act('guid-a','a1');assert.equal(a.status,200);
+  const other=await request('check',{deviceId:'same-name',deviceKey:'guid-b',activationToken:a.body.activationToken,sessionId:f.id+'b1',protocolVersion:2,purpose:'startup'});
+  assert.equal(other.status,403);
+  assert.equal((await act('guid-b','b2')).status,409,'the key cannot take the row while the first PC is running');
+  await request('release',{deviceId:'same-name',activationToken:a.body.activationToken,sessionId:f.id+'a1',protocolVersion:2});
+  const b=await act('guid-b','b3');assert.equal(b.status,200);
+  const stale=await request('check',{deviceId:'same-name',deviceKey:'guid-a',activationToken:a.body.activationToken,sessionId:f.id+'a2',protocolVersion:2,purpose:'startup'});
+  assert.equal(stale.status,403,'the first PC must enter the key again; both never run at once');
 });
 db.close();if(failures.length){console.error(failures.length+' scenarios failed');process.exitCode=1;}
