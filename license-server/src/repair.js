@@ -82,13 +82,18 @@ export async function repairRequest(request, env, notify = async () => false, fe
         .bind(id, index, seq, file.data.slice(i, i + CHUNK_CHARS)));
   });
   await env.DB.batch(statements);
-  await notify([
+  // 사장님 지시 2026-12-23 "수리요청이 오면 … 알려주세요. 내용을": 업체가 쓴 글을 줄이지 않고 그대로 보낸다(텔레그램 한 통은 4096자까지).
+  const told = await notify([
     "MIRACLE 수리요청",
     `업체: ${activation.customer_name ?? "?"}${device?.device_label ? ` (${device.device_label})` : ""}`,
     `종류: ${category}`,
-    `내용: ${(summary ?? message).slice(0, 400)}`,
-    `파일: ${cleaned.length ? cleaned.map(f => f.name).join(", ") : "없음"}`
+    `파일: ${cleaned.length ? cleaned.map(f => f.name).join(", ") : "없음"}`,
+    ...(summary ? [`요약: ${summary.slice(0, 300)}`] : []),
+    "", message.slice(0, 3300)
   ].join("\n"));
+  // 알림이 갔는지 관리자 화면의 기록에 남긴다(못 받았을 때 까닭을 찾을 수 있게).
+  await env.DB.prepare("INSERT INTO audit_log (id, license_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), activation.license_id, "repair_notify", told ? "수리요청을 텔레그램으로 알림" : "수리요청 텔레그램 알림 실패(설정이 없거나 전송 오류)", at).run();
   return json({ ok: true, id, message: "수리요청을 보냈습니다. 확인 후 수정이 끝나면 이 프로그램으로 알려 드립니다." });
 }
 

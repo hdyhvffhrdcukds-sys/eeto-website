@@ -55,6 +55,7 @@ await test('a customer sends a request with files; the owner is told by Telegram
   assert.ok(telegram, 'the owner is notified');
   const text=JSON.parse(telegram.init.body).text;
   assert.match(text,/가 업체/); assert.match(text,/도면 불러오기/); assert.match(text,/부품\.dwg/);
+  assert.match(text,/이 DWG를 열면 원이 빠집니다\./, 'the message itself is in the notification');
   assert.ok(!sent.some(s=>s.url.includes('anthropic')), 'no AI call without a server key');
 });
 await test('file names lose folders and unsafe characters', async()=>{
